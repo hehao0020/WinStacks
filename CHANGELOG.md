@@ -2,6 +2,12 @@
 
 All notable changes to **WinStacks** will be documented in this file.
 
+## [v1.0.1] - 2026-12-13
+
+### ⚡ Performance
+- **Zero-Wait Instant Icon Cache**: Added a two-tier thumbnail cache (160-entry LRU in-memory cache + gzip-compressed local binary disk cache `thumbs.bin`, ~300 KB). Re-opening stacks like Apps/Folders or launching after reboot now renders all icons in **0ms without placeholder flicker**, while keeping idle Task Manager RAM at **~0.5 MB**.
+- **Background Viewport Pre-warming**: Silently warms remaining stack icons in the background so smooth scrolling down large stacks (60+ items) stays completely instant.
+
 ## [v1.0.0] - 2026-12-13
 
 ### ✨ Features

@@ -5,11 +5,14 @@ package main
 
 import (
 	"bufio"
+	"compress/gzip"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,9 +22,10 @@ import (
 )
 
 type Thumb struct {
-	pixels []uint32 // 32-bit 预乘 BGRA
-	w, h   int32
-	opaque bool // 照片/幻灯片缩略图（铺满矩形）为 true，透明底图标为 false
+	pixels   []uint32 // 32-bit 预乘 BGRA
+	w, h     int32
+	opaque   bool  // 照片/幻灯片缩略图（铺满矩形）为 true，透明底图标为 false
+	lastUsed int64 // LRU 访问序号
 }
 
 type thumbReq struct {
@@ -43,6 +47,8 @@ var (
 	thumbMu          sync.Mutex
 	thumbCache       = map[string]*Thumb{}
 	thumbInFlight    = map[string]bool{}
+	thumbTick        int64
+	thumbDirty       bool
 	oleInitOnce      sync.Once
 	recentDragName   string
 	recentDragTime   time.Time
@@ -68,11 +74,15 @@ func thumbKey(it *StackItem, size int32) string {
 	return fmt.Sprintf("%s|%d", itemKeyBase(it), size)
 }
 
-// getThumbCached 仅查内存缓存，0 毫秒绝不阻塞 UI 线程。
+// getThumbCached 仅查内存缓存，0 毫秒绝不阻塞 UI 线程，并更新 LRU 热度。
 func getThumbCached(it *StackItem, size int32) *Thumb {
 	k := thumbKey(it, size)
 	thumbMu.Lock()
 	t := thumbCache[k]
+	if t != nil {
+		thumbTick++
+		t.lastUsed = thumbTick
+	}
 	thumbMu.Unlock()
 	return t
 }
@@ -184,6 +194,11 @@ func fetchThumbsViaWorker(reqs []thumbReq) {
 			t = &Thumb{pixels: pix, w: w, h: h, opaque: opaque}
 		}
 		thumbMu.Lock()
+		if t != nil {
+			thumbTick++
+			t.lastUsed = thumbTick
+			thumbDirty = true
+		}
 		thumbCache[string(kb)] = t
 		thumbMu.Unlock()
 		batch++
@@ -193,6 +208,8 @@ func fetchThumbsViaWorker(reqs []thumbReq) {
 		}
 	}
 	_ = cmd.Wait()
+	// 新提取到图标后异步写入本地极速二进制缓存，下次打开或重启电脑 0ms 秒出
+	saveThumbDiskCacheAsync()
 	if mainHwnd != 0 {
 		pPostMessageW.Call(mainHwnd, WM_APP_THUMB, 1, 0) // 1 = 本批次完成
 	}
@@ -250,17 +267,23 @@ func runThumbWorker() {
 // sweepThumbs 释放已经不存在或已变化文件的缩略图。
 func sweepThumbs(valid map[string]bool) {
 	thumbMu.Lock()
+	removed := false
 	for k := range thumbCache {
 		base := k[:strings.LastIndex(k, "|")]
 		if !valid[base] {
 			delete(thumbCache, k)
+			removed = true
 		}
+	}
+	if removed {
+		thumbDirty = true
 	}
 	thumbMu.Unlock()
 }
 
-// releasePopupThumbs 关闭展开面板时释放大缩略图，仅保留叠放栏每组第 1 张小封面与快捷启动图标。
-func releasePopupThumbs() {
+// trimThumbCache 按 LRU 限制图标缓存上限（默认保留 160 张常用图标），
+// 既保证再次点开「应用/文件夹」0ms 秒显无加载，又防止内存无限增长。
+func trimThumbCache(maxEntries int) {
 	keep := map[string]bool{}
 	inner := sc(34)
 	for _, s := range visible {
@@ -272,13 +295,158 @@ func releasePopupThumbs() {
 	for i := range quickItems {
 		keep[thumbKey(&quickItems[i], qSz)] = true
 	}
+
 	thumbMu.Lock()
-	for k := range thumbCache {
-		if !keep[k] {
-			delete(thumbCache, k)
-		}
+	defer thumbMu.Unlock()
+	if len(thumbCache) <= maxEntries {
+		return
 	}
-	thumbMu.Unlock()
+	type entry struct {
+		key  string
+		used int64
+	}
+	evictable := make([]entry, 0, len(thumbCache))
+	for k, t := range thumbCache {
+		if keep[k] {
+			continue
+		}
+		var u int64
+		if t != nil {
+			u = t.lastUsed
+		}
+		evictable = append(evictable, entry{key: k, used: u})
+	}
+	sort.Slice(evictable, func(i, j int) bool { return evictable[i].used < evictable[j].used })
+	needDrop := len(thumbCache) - maxEntries
+	for i := 0; i < needDrop && i < len(evictable); i++ {
+		delete(thumbCache, evictable[i].key)
+		thumbDirty = true
+	}
+}
+
+// ---------- 本地磁盘极速图标缓存 (gzip 压缩二进制，读写 ~5ms) ----------
+
+func thumbCachePath() string {
+	if dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, "thumbs.bin")
+}
+
+func loadThumbDiskCache() {
+	p := thumbCachePath()
+	if p == "" {
+		return
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	gr, err := gzip.NewReader(f)
+	if err != nil {
+		return
+	}
+	defer gr.Close()
+	br := bufio.NewReaderSize(gr, 64*1024)
+	var magic [4]byte
+	if _, err := io.ReadFull(br, magic[:]); err != nil || string(magic[:]) != "WST1" {
+		return
+	}
+	var hdr [13]byte
+	thumbMu.Lock()
+	defer thumbMu.Unlock()
+	for len(thumbCache) < 200 {
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			break
+		}
+		keyLen := binary.LittleEndian.Uint32(hdr[0:4])
+		w := int32(binary.LittleEndian.Uint32(hdr[4:8]))
+		h := int32(binary.LittleEndian.Uint32(hdr[8:12]))
+		opaque := hdr[12] != 0
+		if keyLen == 0 || keyLen > 4096 || w <= 0 || h <= 0 || w > 256 || h > 256 {
+			break
+		}
+		kb := make([]byte, keyLen)
+		if _, err := io.ReadFull(br, kb); err != nil {
+			break
+		}
+		raw := make([]byte, int(w*h*4))
+		if _, err := io.ReadFull(br, raw); err != nil {
+			break
+		}
+		pix := make([]uint32, int(w*h))
+		for i := range pix {
+			pix[i] = binary.LittleEndian.Uint32(raw[i*4:])
+		}
+		thumbTick++
+		thumbCache[string(kb)] = &Thumb{pixels: pix, w: w, h: h, opaque: opaque, lastUsed: thumbTick}
+	}
+}
+
+var diskSaveMu sync.Mutex
+
+func saveThumbDiskCacheAsync() {
+	p := thumbCachePath()
+	if p == "" {
+		return
+	}
+	go func() {
+		diskSaveMu.Lock()
+		defer diskSaveMu.Unlock()
+
+		// 拷贝当前有效缩略图快照，避免写盘时长时间持锁
+		type snap struct {
+			key string
+			t   *Thumb
+		}
+		thumbMu.Lock()
+		if !thumbDirty {
+			thumbMu.Unlock()
+			return
+		}
+		thumbDirty = false
+		items := make([]snap, 0, len(thumbCache))
+		for k, t := range thumbCache {
+			if t != nil && len(t.pixels) > 0 {
+				items = append(items, snap{key: k, t: t})
+			}
+		}
+		thumbMu.Unlock()
+
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		tmp := p + ".tmp"
+		f, err := os.Create(tmp)
+		if err != nil {
+			return
+		}
+		gw, err := gzip.NewWriterLevel(f, gzip.BestSpeed)
+		if err != nil {
+			f.Close()
+			os.Remove(tmp)
+			return
+		}
+		bw := bufio.NewWriterSize(gw, 64*1024)
+		bw.WriteString("WST1")
+		var hdr [13]byte
+		for _, it := range items {
+			binary.LittleEndian.PutUint32(hdr[0:4], uint32(len(it.key)))
+			binary.LittleEndian.PutUint32(hdr[4:8], uint32(it.t.w))
+			binary.LittleEndian.PutUint32(hdr[8:12], uint32(it.t.h))
+			if it.t.opaque {
+				hdr[12] = 1
+			} else {
+				hdr[12] = 0
+			}
+			bw.Write(hdr[:])
+			bw.WriteString(it.key)
+			bw.Write(unsafe.Slice((*byte)(unsafe.Pointer(&it.t.pixels[0])), len(it.t.pixels)*4))
+		}
+		bw.Flush()
+		gw.Close()
+		f.Close()
+		_ = os.Rename(tmp, p)
+	}()
 }
 
 func loadThumb(path string, size int32) *Thumb {

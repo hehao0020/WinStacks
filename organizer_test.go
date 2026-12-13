@@ -195,3 +195,46 @@ func TestPinyinInitials(t *testing.T) {
 		}
 	}
 }
+
+func TestThumbDiskCacheAndLRU(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir = tmp
+	thumbMu.Lock()
+	thumbCache = map[string]*Thumb{}
+	thumbDirty = true
+	thumbCache["a|1|1|62"] = &Thumb{pixels: []uint32{0xFF112233, 0xFF445566, 0xFF778899, 0xFFAABBCC}, w: 2, h: 2, opaque: true, lastUsed: 1}
+	thumbCache["b|2|2|62"] = &Thumb{pixels: []uint32{0x80102030}, w: 1, h: 1, opaque: false, lastUsed: 5}
+	thumbCache["c|3|3|62"] = &Thumb{pixels: []uint32{0xFF010203}, w: 1, h: 1, opaque: true, lastUsed: 9}
+	thumbMu.Unlock()
+
+	// 验证 LRU 淘汰最旧的 key "a"
+	trimThumbCache(2)
+	thumbMu.Lock()
+	if _, ok := thumbCache["a|1|1|62"]; ok {
+		thumbMu.Unlock()
+		t.Fatalf("LRU 应淘汰最旧的条目 a")
+	}
+	thumbDirty = true
+	thumbMu.Unlock()
+
+	// 写入磁盘缓存并重新加载验证
+	saveThumbDiskCacheAsync()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !exists(thumbCachePath()) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !exists(thumbCachePath()) {
+		t.Fatalf("磁盘缩略图缓存文件未生成")
+	}
+	thumbMu.Lock()
+	thumbCache = map[string]*Thumb{}
+	thumbMu.Unlock()
+	loadThumbDiskCache()
+	thumbMu.Lock()
+	defer thumbMu.Unlock()
+	tb := thumbCache["b|2|2|62"]
+	tc := thumbCache["c|3|3|62"]
+	if tb == nil || tc == nil || tb.w != 1 || tb.pixels[0] != 0x80102030 || !tc.opaque {
+		t.Fatalf("磁盘缓存恢复数据不一致: tb=%+v tc=%+v", tb, tc)
+	}
+}

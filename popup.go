@@ -115,8 +115,16 @@ func requestVisiblePopupThumbs() {
 	endRow := min(startRow+g.visRows+3, g.rows)
 	startIdx := int(startRow * g.cols)
 	endIdx := min(int(endRow*g.cols), len(popupItems))
-	reqs := make([]thumbReq, 0, endIdx-startIdx)
+	// 优先加载当前视口与临近行，顺便预热剩余项（上限 80）存入本地磁盘缓存，滚轮滚动全程秒显
+	reqs := make([]thumbReq, 0, min(len(popupItems), 80))
 	for i := startIdx; i < endIdx; i++ {
+		it := popupItems[i]
+		reqs = append(reqs, thumbReq{key: thumbKey(it, T), path: it.Path, size: T})
+	}
+	for i := 0; i < len(popupItems) && len(reqs) < 80; i++ {
+		if i >= startIdx && i < endIdx {
+			continue
+		}
 		it := popupItems[i]
 		reqs = append(reqs, thumbReq{key: thumbKey(it, T), path: it.Path, size: T})
 	}
@@ -246,7 +254,7 @@ func hidePopup() {
 	} else if cfg.AutoHide && !panelTracking {
 		pSetTimer.Call(panelHwnd, timerPanelHide, 350, 0)
 	}
-	releasePopupThumbs()
+	trimThumbCache(160)
 	releaseTextSurf()
 	trimMemory()
 }

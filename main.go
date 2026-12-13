@@ -103,6 +103,7 @@ func main() {
 	}
 
 	initFonts()
+	loadThumbDiskCache()
 	trayIcon = makeAppIcon(int(getSmIconSize()))
 
 	mainCls := registerClass("WinStacksMain", 0, mainProc)
