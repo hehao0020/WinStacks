@@ -1,0 +1,18 @@
+# Compiled binaries & logs
+*.exe
+*.dll
+*.log
+*.tmp
+
+# Local test & demo folders
+testdesk/
+testdesk-data/
+_demo_desk/
+_demo_data/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

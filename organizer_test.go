@@ -1,0 +1,197 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestOrganizeUndoAndPin(t *testing.T) {
+	tmp := t.TempDir()
+	desktopDir = filepath.Join(tmp, "desk")
+	dataDir = filepath.Join(tmp, "data")
+	cfgPath = filepath.Join(dataDir, "config.json")
+	os.MkdirAll(desktopDir, 0o755)
+	cfg = defaultConfig()
+	// Test 中 os.Chtimes 只改修改时间、不改创建时间，把 DelaySeconds 设为 0 来测试分类逻辑
+	cfg.DelaySeconds = 0
+
+	writeOld := func(name string) {
+		p := filepath.Join(desktopDir, name)
+		os.WriteFile(p, []byte("x"), 0o644)
+		old := time.Now().Add(-time.Hour)
+		os.Chtimes(p, old, old)
+	}
+	writeOld("报告.docx")
+	writeOld("报表.xlsx")
+	writeOld("汇报.pptx")
+	writeOld("图.png")
+	writeOld("工具.exe")
+	writeOld("微信.lnk")
+	writeOld("~$报告.docx") // Office 锁文件不应移动
+	os.MkdirAll(filepath.Join(desktopDir, "自有文件夹"), 0o755)
+	// 新建文件处于防误伤保护期内
+	os.WriteFile(filepath.Join(desktopDir, "新建 文本文档.txt"), []byte(""), 0o644)
+
+	res := organize(false)
+	if len(res.Moved) != 4 {
+		t.Fatalf("默认规则应收纳 4 个文件，实际 %d", len(res.Moved))
+	}
+	if !exists(filepath.Join(archiveDir(), "文档", "报告.docx")) ||
+		!exists(filepath.Join(archiveDir(), "表格", "报表.xlsx")) ||
+		!exists(filepath.Join(archiveDir(), "演示", "汇报.pptx")) ||
+		!exists(filepath.Join(archiveDir(), "图片", "图.png")) {
+		t.Fatalf("分类目录缺少文件")
+	}
+	for _, keep := range []string{"工具.exe", "微信.lnk", "~$报告.docx", "自有文件夹", "新建 文本文档.txt"} {
+		if !exists(filepath.Join(desktopDir, keep)) {
+			t.Fatalf("%s 不应该被移动", keep)
+		}
+	}
+
+	// 同名冲突自动加 (2)
+	writeOld("报告.docx")
+	res2 := organize(false)
+	if len(res2.Moved) != 1 || !exists(filepath.Join(archiveDir(), "文档", "报告 (2).docx")) {
+		t.Fatalf("重名冲突处理失败: %+v", res2.Moved)
+	}
+
+	// 撤销上次整理：应把 报告 (2).docx 放回桌面并加入 pinned，再次整理不会被立刻收走
+	n, ok := undoLast()
+	if !ok || n != 1 || !exists(filepath.Join(desktopDir, "报告.docx")) {
+		t.Fatalf("撤销失败: n=%d ok=%v", n, ok)
+	}
+	res3 := organize(true)
+	if len(res3.Moved) != 0 {
+		t.Fatalf("撤销后文件应保持在桌面，但又被收纳了: %+v", res3.Moved)
+	}
+}
+
+func TestSelectiveAppsFoldersAndRelease(t *testing.T) {
+	tmp := t.TempDir()
+	desktopDir = filepath.Join(tmp, "desk")
+	dataDir = filepath.Join(tmp, "data")
+	cfgPath = filepath.Join(dataDir, "config.json")
+	os.MkdirAll(desktopDir, 0o755)
+	cfg = defaultConfig()
+	cfg.DelaySeconds = 0
+
+	writeFile := func(name string) {
+		os.WriteFile(filepath.Join(desktopDir, name), []byte("x"), 0o644)
+	}
+	writeFile("Cursor.lnk")
+	writeFile("博客.url")
+	writeFile("setup.exe")
+	writeFile("main.py")
+	writeFile("readme.xyz")
+	writeFile("downloading.crdownload")
+	os.MkdirAll(filepath.Join(desktopDir, "项目A"), 0o755)
+	os.WriteFile(filepath.Join(desktopDir, "项目A", "a.txt"), []byte("hi"), 0o644)
+
+	// 1. 开启「其他文件」但关闭「应用」和「文件夹」：绝不误收 .lnk/.url、文件夹和下载临时文件
+	cfg.OrganizeOther = true
+	cfg.OrganizeApps = false
+	cfg.OrganizeFolders = false
+	res := organize(true)
+	if len(res.Moved) != 3 { // setup.exe, main.py, readme.xyz -> 其他
+		t.Fatalf("期望收纳 3 项到其他，实际 %d: %+v", len(res.Moved), res.Moved)
+	}
+	for _, keep := range []string{"Cursor.lnk", "博客.url", "项目A", "downloading.crdownload"} {
+		if !exists(filepath.Join(desktopDir, keep)) {
+			t.Fatalf("未启用对应开关时不应移动 %s", keep)
+		}
+	}
+
+	// 2. 开启「应用」和「文件夹」，验证收纳且不套娃移动自身 桌面收纳 目录
+	cfg.OrganizeApps = true
+	cfg.OrganizeFolders = true
+	res2 := organize(true)
+	if len(res2.Moved) != 3 {
+		t.Fatalf("期望收纳 2 应用 + 1 文件夹，实际 %d: %+v", len(res2.Moved), res2.Moved)
+	}
+	if !exists(filepath.Join(archiveDir(), catApps, "Cursor.lnk")) ||
+		!exists(filepath.Join(archiveDir(), catApps, "博客.url")) ||
+		!exists(filepath.Join(archiveDir(), catFolders, "项目A", "a.txt")) {
+		t.Fatalf("应用或文件夹未正确收纳")
+	}
+	if !exists(archiveDir()) {
+		t.Fatalf("自身收纳目录不能被移动")
+	}
+
+	// 验证 .lnk 展示名自动隐藏后缀
+	items := listItems(filepath.Join(archiveDir(), catApps))
+	foundClean := false
+	for _, it := range items {
+		if it.Name == "Cursor" {
+			foundClean = true
+		}
+	}
+	if !foundClean {
+		t.Fatalf("快捷方式展示名未隐藏 .lnk 后缀: %+v", items)
+	}
+
+	// 3. 一键解散「文件夹」叠放：应移回桌面并自动关闭 OrganizeFolders
+	released := releaseStack(catFolders)
+	if released != 1 || cfg.OrganizeFolders || !exists(filepath.Join(desktopDir, "项目A", "a.txt")) {
+		t.Fatalf("解散文件夹叠放失败: released=%d flag=%v", released, cfg.OrganizeFolders)
+	}
+
+	// 4. 取消勾选「应用」并调用 releaseDisabledStacks：应把两个应用放回桌面
+	cfg.OrganizeApps = false
+	n2 := releaseDisabledStacks()
+	if n2 != 2 || !exists(filepath.Join(desktopDir, "Cursor.lnk")) || !exists(filepath.Join(desktopDir, "博客.url")) {
+		t.Fatalf("放回未启用项失败: n=%d", n2)
+	}
+}
+
+func TestPublicDesktopAndNoExtFiles(t *testing.T) {
+	tmp := t.TempDir()
+	desktopDir = filepath.Join(tmp, "user_desk")
+	publicDesktopDir = filepath.Join(tmp, "public_desk")
+	dataDir = filepath.Join(tmp, "data")
+	cfgPath = filepath.Join(dataDir, "config.json")
+	os.MkdirAll(desktopDir, 0o755)
+	os.MkdirAll(publicDesktopDir, 0o755)
+	defer func() { publicDesktopDir = "" }()
+
+	cfg = defaultConfig()
+	cfg.DelaySeconds = 0
+	cfg.OrganizeApps = true
+	cfg.OrganizeOther = true
+
+	// 公用桌面放一个应用快捷方式 + 用户桌面放一个完全没有后缀的文件
+	os.WriteFile(filepath.Join(publicDesktopDir, "QQ.lnk"), []byte("lnk"), 0o644)
+	os.WriteFile(filepath.Join(desktopDir, "README"), []byte("noext"), 0o644)
+
+	res := organize(true)
+	if len(res.Moved) != 2 {
+		t.Fatalf("期望收纳公用桌面应用 + 无后缀文件共 2 项，实际 %d: %+v", len(res.Moved), res.Moved)
+	}
+	if !exists(filepath.Join(archiveDir(), catApps, "QQ.lnk")) {
+		t.Fatalf("公用桌面应用 QQ.lnk 未收纳进应用叠放")
+	}
+	if !exists(filepath.Join(archiveDir(), catOther, "README")) {
+		t.Fatalf("无后缀文件 README 未收纳进其他叠放")
+	}
+
+	// 撤销时，原来自公用桌面的 QQ.lnk 应放回用户桌面（可见且无需提权）
+	n, ok := undoLast()
+	if !ok || n != 2 || !exists(filepath.Join(desktopDir, "QQ.lnk")) || !exists(filepath.Join(desktopDir, "README")) {
+		t.Fatalf("撤销公用桌面与无后缀项失败: n=%d ok=%v", n, ok)
+	}
+}
+
+func TestPinyinInitials(t *testing.T) {
+	cases := map[string]string{
+		"鱼骨图模板":  "ygtmb",
+		"微信":     "wx",
+		"腾讯会议":   "txhy",
+		"Chrome": "chrome",
+	}
+	for in, want := range cases {
+		if got := pinyinInitials(in); got != want {
+			t.Fatalf("pinyinInitials(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -1,0 +1,478 @@
+package main
+
+// 桌面叠放 WinStacks —— 自动把桌面上的文档/表格/PPT/图片等收纳进分类文件夹，
+// 并在桌面上以 macOS「叠放」的方式展示。常驻托盘、开机自启、极低内存占用。
+
+import (
+	"flag"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"syscall"
+	"unsafe"
+)
+
+const (
+	WM_APP_CHANGED  = WM_APP + 1
+	WM_TRAY         = WM_APP + 2
+	WM_APP_SETTINGS = WM_APP + 3
+	WM_APP_THUMB    = WM_APP + 4
+
+	timerOrganize = 1
+	timerRetry    = 2
+	timerTrimMem  = 3
+	hotkeyID      = 1
+	runKey        = `Software\Microsoft\Windows\CurrentVersion\Run`
+	runName       = "WinStacks"
+)
+
+var (
+	hInstance         uintptr
+	mainHwnd          uintptr
+	scale             = 1.0
+	trayIcon          uintptr
+	msgTaskbarCreated uintptr
+	testMode          bool
+	activeHotkeyLabel = "Alt + `"
+)
+
+func main() {
+	runtime.LockOSThread()
+	debug.SetGCPercent(20)
+	debug.SetMemoryLimit(16 << 20)
+
+	fDesktop := flag.String("desktop", "", "要整理的目录（测试用，默认是系统桌面）")
+	fData := flag.String("data", "", "配置目录（测试用）")
+	fElevateMove := flag.String("elevate-move", "", "内部参数：UAC 提权搬运公用桌面应用")
+	fThumbWorker := flag.Bool("thumb-worker", false, "内部参数：短命缩略图提取进程")
+	flag.Parse()
+	if *fThumbWorker {
+		runThumbWorker()
+		return
+	}
+	if *fElevateMove != "" {
+		runElevatedMoveWorker(*fElevateMove)
+		return
+	}
+	testMode = *fDesktop != ""
+
+	// 在创建任何窗口之前全局禁用 IME，彻底杜绝第三方输入法(如搜狗 30MB+)寄生注入本进程
+	pImmDisableIME.Call(0xFFFFFFFF)
+
+	mutexName := "Local\\WinStacks.SingleInstance"
+	if testMode {
+		mutexName += ".Test"
+	}
+	_, _, err := pCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(u16(mutexName))))
+	if e, ok := err.(syscall.Errno); ok && e == 183 { // ERROR_ALREADY_EXISTS
+		messageBox("桌面叠放已经在运行了，可以在任务栏右下角的托盘里找到它。")
+		return
+	}
+
+	pSetProcessDpiAwarenessContext.Call(^uintptr(3)) // PER_MONITOR_AWARE_V2 (-4)
+	if dpi, _, _ := pGetDpiForSystem.Call(); dpi > 0 {
+		scale = float64(dpi) / 96
+	}
+	hInstance, _, _ = pGetModuleHandleW.Call(0)
+
+	// 路径与配置
+	if testMode {
+		desktopDir, _ = filepath.Abs(*fDesktop)
+	} else {
+		desktopDir = knownFolder(folderIDDesktop)
+		if desktopDir == "" {
+			home, _ := os.UserHomeDir()
+			desktopDir = filepath.Join(home, "Desktop")
+		}
+		publicDesktopDir = knownFolder(folderIDPublicDesktop)
+	}
+	if *fData != "" {
+		dataDir, _ = filepath.Abs(*fData)
+	} else {
+		base, _ := os.UserConfigDir()
+		dataDir = filepath.Join(base, "WinStacks")
+	}
+	cfgPath = filepath.Join(dataDir, "config.json")
+	configOK := loadConfig()
+	firstRun := !cfg.Initialized
+	if configOK {
+		cfg.Initialized = true
+		saveConfig()
+	}
+
+	initFonts()
+	trayIcon = makeAppIcon(int(getSmIconSize()))
+
+	mainCls := registerClass("WinStacksMain", 0, mainProc)
+	mainHwnd, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(mainCls)), uintptr(unsafe.Pointer(u16("WinStacks"))),
+		0, 0, 0, 0, 0, 0, 0, hInstance, 0)
+	msgTaskbarCreated, _, _ = pRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(u16("TaskbarCreated"))))
+	if cfg.AutoHide {
+		panelCollapsed = true
+	}
+	createPanel()
+	createPopup()
+	trayAdd()
+	syncHotkey()
+
+	if !testMode {
+		if firstRun {
+			setAutostart(true)
+		} else if autostartEnabled() {
+			setAutostart(true) // 程序挪了位置也能保持自启路径正确
+		}
+	}
+	if !configOK {
+		notify("配置文件格式有误", "已临时使用默认规则。可在托盘菜单「编辑分类规则」中修正。")
+	} else if firstRun {
+		notify("桌面叠放已启动", "桌面上的文档、表格、PPT、图片等会自动收纳到「"+cfg.ArchiveFolder+"」，并在桌面右上角以叠放展示。")
+	}
+
+	startWatcher(desktopDir)
+	if publicDesktopDir != "" && !strings.EqualFold(publicDesktopDir, desktopDir) {
+		startWatcher(publicDesktopDir)
+	}
+	refreshAll()
+	pSetTimer.Call(mainHwnd, timerOrganize, 800, 0)
+	pSetTimer.Call(mainHwnd, timerTrimMem, 2500, 0)
+
+	var m MSG
+	for {
+		r, _, _ := pGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(r) <= 0 {
+			break
+		}
+		pTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+		pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+	}
+	pUnregisterHotKey.Call(mainHwnd, hotkeyID)
+	trayDelete()
+}
+
+func syncHotkey() {
+	if mainHwnd == 0 {
+		return
+	}
+	pUnregisterHotKey.Call(mainHwnd, hotkeyID)
+	if !cfg.Hotkey {
+		return
+	}
+	// 首选 Alt + `（左手单手最顺手且不冲突），若被占用自动回退 Win + Alt + D
+	if r, _, _ := pRegisterHotKey.Call(mainHwnd, hotkeyID, MOD_ALT|MOD_NOREPEAT, VK_OEM_3); r != 0 {
+		activeHotkeyLabel = "Alt + `"
+		return
+	}
+	if r, _, _ := pRegisterHotKey.Call(mainHwnd, hotkeyID, MOD_WIN|MOD_ALT|MOD_NOREPEAT, 'D'); r != 0 {
+		activeHotkeyLabel = "Win + Alt + D"
+	}
+}
+
+func getSmIconSize() int32 {
+	s, _, _ := pGetSystemMetrics.Call(SM_CXSMICON)
+	if s == 0 {
+		return 16
+	}
+	return int32(s)
+}
+
+func knownFolder(id GUID) string {
+	var p uintptr
+	hr, _, _ := pSHGetKnownFolderPath.Call(uintptr(unsafe.Pointer(&id)), 0, 0, uintptr(unsafe.Pointer(&p)))
+	if hr != 0 || p == 0 {
+		return ""
+	}
+	s := ptrToString(p)
+	pCoTaskMemFree.Call(p)
+	return s
+}
+
+// startWatcher 使用系统文件变更通知（不轮询，空闲时 0% CPU）。
+func startWatcher(dir string) {
+	go func() {
+		h, _, _ := pFindFirstChangeNotificationW.Call(uintptr(unsafe.Pointer(u16(dir))), 1, 0x1|0x2|0x8|0x10)
+		if h == ^uintptr(0) || h == 0 {
+			return
+		}
+		for {
+			r, _, _ := pWaitForSingleObject.Call(h, 0xFFFFFFFF)
+			if r != 0 {
+				return
+			}
+			pPostMessageW.Call(mainHwnd, WM_APP_CHANGED, 0, 0)
+			pFindNextChangeNotification.Call(h)
+		}
+	}()
+}
+
+func refreshAll() {
+	refreshStacks()
+	updatePanel()
+	popupRefresh()
+}
+
+func runCycle(manual bool) {
+	if cfg.AutoOrganize || manual {
+		res := organize(manual)
+		if len(res.Moved) > 0 {
+			if cfg.Notify || manual {
+				msg := res.summary()
+				if res.NeedAuth > 0 {
+					msg += "\n另有 " + itoa(res.NeedAuth) + " 个公用桌面应用需点「立即整理桌面」授权收纳。"
+				} else if res.Pending > 0 {
+					msg += "\n还有文件正在使用或刚放到桌面，稍后自动收纳。"
+				}
+				notify("桌面已整理", msg)
+			}
+		} else if manual {
+			if res.NeedAuth > 0 {
+				notify("桌面叠放", "有 "+itoa(res.NeedAuth)+" 个公用桌面应用未获得管理员授权，已保持在桌面。")
+			} else if res.Pending > 0 {
+				notify("桌面叠放", "有文件正在使用中（例如还开着 Word/Excel），关闭后会自动收纳。")
+			} else {
+				notify("桌面叠放", "桌面已经很整洁了 ✓")
+			}
+		}
+		pKillTimer.Call(mainHwnd, timerRetry)
+		if res.RetryMs > 0 && cfg.AutoOrganize {
+			pSetTimer.Call(mainHwnd, timerRetry, uintptr(res.RetryMs), 0)
+		}
+	}
+	refreshAll()
+}
+
+func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
+	switch uint32(msg) {
+	case WM_APP_CHANGED:
+		pSetTimer.Call(hwnd, timerOrganize, 1500, 0) // 防抖：连续变化结束后再整理
+		return 0
+	case WM_APP_SETTINGS:
+		showSettings()
+		return 0
+	case WM_APP_THUMB:
+		renderPanel()
+		if popupVisible {
+			renderPopup()
+		}
+		if wp == 1 && !popupVisible && !settingsVisible {
+			pSetTimer.Call(hwnd, timerTrimMem, 1200, 0)
+		}
+		return 0
+	case WM_HOTKEY:
+		if wp == hotkeyID {
+			toggleRaisePanel()
+		}
+		return 0
+	case WM_TIMER:
+		pKillTimer.Call(hwnd, wp)
+		switch wp {
+		case timerOrganize, timerRetry:
+			runCycle(false)
+		case timerTrimMem:
+			if !popupVisible && !settingsVisible {
+				releaseTextSurf()
+				trimMemory()
+			}
+		}
+		return 0
+	case WM_TRAY:
+		switch uint32(lp & 0xFFFF) {
+		case WM_LBUTTONUP, WM_RBUTTONUP:
+			trayMenu()
+		}
+		return 0
+	case WM_SETTINGCHANGE, WM_DISPLAYCHANGE:
+		updatePanel()
+	case WM_DESTROY:
+		pPostQuitMessage.Call(0)
+		return 0
+	default:
+		if msg == msgTaskbarCreated && msgTaskbarCreated != 0 { // 资源管理器重启
+			trayAdd()
+			if panelHwnd == 0 {
+				createPanel()
+			} else if r, _, _ := pIsWindow.Call(panelHwnd); r == 0 {
+				createPanel()
+			}
+			updatePanel()
+		}
+	}
+	return defProc(hwnd, msg, wp, lp)
+}
+
+// ---------- 托盘 ----------
+
+func trayData() NOTIFYICONDATAW {
+	var d NOTIFYICONDATAW
+	d.CbSize = uint32(unsafe.Sizeof(d))
+	d.HWnd = mainHwnd
+	d.UID = 1
+	return d
+}
+
+func trayAdd() {
+	d := trayData()
+	d.UFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+	d.UCallbackMessage = WM_TRAY
+	d.HIcon = trayIcon
+	tip := "桌面叠放 · 自动整理桌面"
+	if testMode {
+		tip = "桌面叠放（测试模式）"
+	}
+	copyUTF16(d.SzTip[:], tip)
+	pShellNotifyIconW.Call(NIM_ADD, uintptr(unsafe.Pointer(&d)))
+}
+
+func trayDelete() {
+	d := trayData()
+	pShellNotifyIconW.Call(NIM_DELETE, uintptr(unsafe.Pointer(&d)))
+}
+
+func notify(title, text string) {
+	d := trayData()
+	d.UFlags = NIF_INFO
+	d.DwInfoFlags = NIIF_INFO
+	copyUTF16(d.SzInfoTitle[:], title)
+	copyUTF16(d.SzInfo[:], text)
+	pShellNotifyIconW.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&d)))
+}
+
+func trayMenu() {
+	hidePopup()
+	auto := autostartEnabled()
+	items := []menuItem{
+		{ID: 30, Text: "收纳设置…（应用/文件夹/横竖排）"},
+		{ID: 1, Text: "立即整理桌面"},
+		{},
+		{ID: 2, Text: "自动收纳新文件", Checked: cfg.AutoOrganize},
+		{ID: 3, Text: "显示桌面叠放栏", Checked: cfg.ShowPanel},
+		{ID: 4, Text: "开机自动启动", Checked: auto, Disabled: testMode},
+		{ID: 5, Text: "整理后显示通知", Checked: cfg.Notify},
+		{},
+		{ID: 24, Text: "排布：竖排（侧边栏）", Checked: !isHorizontal()},
+		{ID: 25, Text: "排布：横排（Dock 样式）", Checked: isHorizontal()},
+		{},
+		{ID: 21, Text: "外观：苹果液态玻璃（清透无虚化）", Checked: cfg.Theme == "glass"},
+		{ID: 22, Text: "外观：纯透明（无底框）", Checked: cfg.Theme == "clear"},
+		{ID: 23, Text: "外观：深色通透玻璃", Checked: cfg.Theme == "frosted"},
+		{},
+		{ID: 6, Text: "撤销上次整理", Disabled: len(loadHistory()) == 0},
+	}
+	if len(cfg.Pinned) > 0 {
+		items = append(items, menuItem{ID: 11, Text: "收纳桌面上保留的文件"})
+	}
+	items = append(items,
+		menuItem{ID: 7, Text: "打开收纳文件夹"},
+		menuItem{ID: 8, Text: "编辑分类规则…"},
+		menuItem{ID: 9, Text: "重新加载规则"},
+		menuItem{},
+		menuItem{ID: 10, Text: "退出"},
+	)
+	switch trackMenu(mainHwnd, items) {
+	case 30:
+		showSettings()
+	case 1:
+		runCycle(true)
+	case 2:
+		cfg.AutoOrganize = !cfg.AutoOrganize
+		saveConfig()
+		if cfg.AutoOrganize {
+			runCycle(false)
+		}
+	case 3:
+		cfg.ShowPanel = !cfg.ShowPanel
+		saveConfig()
+		updatePanel()
+	case 4:
+		setAutostart(!auto)
+	case 5:
+		cfg.Notify = !cfg.Notify
+		saveConfig()
+	case 24:
+		setLayout("vertical")
+	case 25:
+		setLayout("horizontal")
+	case 21:
+		setTheme("glass")
+	case 22:
+		setTheme("clear")
+	case 23:
+		setTheme("frosted")
+	case 6:
+		if n, ok := undoLast(); ok {
+			notify("已撤销上次整理", itoa(n)+" 个文件已放回桌面，并会保持原位不再自动收纳。")
+		}
+		refreshAll()
+	case 11:
+		cfg.Pinned = nil
+		saveConfig()
+		runCycle(true)
+	case 7:
+		openArchive()
+	case 8:
+		saveConfig()
+		shellOpen("notepad.exe", `"`+cfgPath+`"`)
+	case 9:
+		if loadConfig() {
+			applyPanelTheme()
+			applyPopupTheme()
+			applySettingsTheme()
+			syncHotkey()
+			notify("桌面叠放", "规则已重新加载。")
+		} else {
+			notify("配置文件格式有误", "请检查 JSON 格式（逗号、引号）。已临时使用默认规则。")
+		}
+		runCycle(false)
+	case 10:
+		hidePopup()
+		hideSettings()
+		if settingsHwnd != 0 {
+			pDestroyWindow.Call(settingsHwnd)
+		}
+		if panelHwnd != 0 {
+			pDestroyWindow.Call(panelHwnd)
+		}
+		pDestroyWindow.Call(mainHwnd)
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	s := ""
+	for n > 0 {
+		s = string(rune('0'+n%10)) + s
+		n /= 10
+	}
+	return s
+}
+
+// ---------- 开机自启（当前用户，无需管理员权限） ----------
+
+func autostartEnabled() bool {
+	var hk uintptr
+	if r, _, _ := pRegOpenKeyExW.Call(HKEY_CURRENT_USR, uintptr(unsafe.Pointer(u16(runKey))), 0, KEY_QUERY_VALUE, uintptr(unsafe.Pointer(&hk))); r != 0 {
+		return false
+	}
+	defer pRegCloseKey.Call(hk)
+	var typ, size uint32
+	r, _, _ := pRegQueryValueExW.Call(hk, uintptr(unsafe.Pointer(u16(runName))), 0, uintptr(unsafe.Pointer(&typ)), 0, uintptr(unsafe.Pointer(&size)))
+	return r == 0
+}
+
+func setAutostart(on bool) {
+	var hk uintptr
+	if r, _, _ := pRegOpenKeyExW.Call(HKEY_CURRENT_USR, uintptr(unsafe.Pointer(u16(runKey))), 0, KEY_SET_VALUE, uintptr(unsafe.Pointer(&hk))); r != 0 {
+		return
+	}
+	defer pRegCloseKey.Call(hk)
+	if on {
+		exe, _ := os.Executable()
+		v := syscall.StringToUTF16(`"` + exe + `"`)
+		pRegSetValueExW.Call(hk, uintptr(unsafe.Pointer(u16(runName))), 0, REG_SZ, uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)*2))
+	} else {
+		pRegDeleteValueW.Call(hk, uintptr(unsafe.Pointer(u16(runName))))
+	}
+}
