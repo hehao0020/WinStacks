@@ -640,30 +640,74 @@ func refreshStacks() {
 }
 
 func addQuickLaunch(paths ...string) int {
-	added := 0
+	added, _ := addQuickLaunchAt(len(cfg.QuickLaunch), paths...)
+	return added
+}
+
+// addQuickLaunchAt 在快捷启动区的指定索引位置插入（或移动已有）常用软件，支持拖放到任意位置插入。
+func addQuickLaunchAt(insertAt int, paths ...string) (int, int) {
+	if insertAt < 0 {
+		insertAt = 0
+	}
+	if insertAt > len(cfg.QuickLaunch) {
+		insertAt = len(cfg.QuickLaunch)
+	}
+	added, moved := 0, 0
 	for _, p := range paths {
 		p = strings.TrimSpace(p)
 		if p == "" || !exists(p) {
 			continue
 		}
-		dup := false
-		for _, q := range cfg.QuickLaunch {
+		oldIdx := -1
+		for i, q := range cfg.QuickLaunch {
 			if strings.EqualFold(q, p) {
-				dup = true
+				oldIdx = i
 				break
 			}
 		}
-		if dup {
+		if oldIdx >= 0 {
+			// 已在快捷栏里：直接移动到目标位置
+			item := cfg.QuickLaunch[oldIdx]
+			cfg.QuickLaunch = append(cfg.QuickLaunch[:oldIdx], cfg.QuickLaunch[oldIdx+1:]...)
+			if oldIdx < insertAt {
+				insertAt--
+			}
+			if insertAt < 0 {
+				insertAt = 0
+			}
+			if insertAt > len(cfg.QuickLaunch) {
+				insertAt = len(cfg.QuickLaunch)
+			}
+			cfg.QuickLaunch = append(cfg.QuickLaunch, "")
+			copy(cfg.QuickLaunch[insertAt+1:], cfg.QuickLaunch[insertAt:])
+			cfg.QuickLaunch[insertAt] = item
+			if oldIdx != insertAt {
+				moved++
+			}
+			insertAt++
 			continue
 		}
-		cfg.QuickLaunch = append(cfg.QuickLaunch, p)
+		cfg.QuickLaunch = append(cfg.QuickLaunch, "")
+		copy(cfg.QuickLaunch[insertAt+1:], cfg.QuickLaunch[insertAt:])
+		cfg.QuickLaunch[insertAt] = p
+		insertAt++
 		added++
 	}
-	if added > 0 {
+	if added > 0 || moved > 0 {
 		saveConfig()
 		refreshAll()
 	}
-	return added
+	return added, moved
+}
+
+// syncQuickLaunchOrder 将内存中拖拽重排后的 quickItems 顺序同步回 cfg.QuickLaunch 并保存。
+func syncQuickLaunchOrder() {
+	out := make([]string, 0, len(quickItems))
+	for _, it := range quickItems {
+		out = append(out, it.Path)
+	}
+	cfg.QuickLaunch = out
+	saveConfig()
 }
 
 func removeQuickLaunch(path string) {

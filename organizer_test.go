@@ -238,3 +238,52 @@ func TestThumbDiskCacheAndLRU(t *testing.T) {
 		t.Fatalf("磁盘缓存恢复数据不一致: tb=%+v tc=%+v", tb, tc)
 	}
 }
+
+func TestQuickLaunchInsertAndReorder(t *testing.T) {
+	tmp := t.TempDir()
+	desktopDir = filepath.Join(tmp, "Desktop")
+	publicDesktopDir = ""
+	dataDir = filepath.Join(tmp, "Data")
+	os.MkdirAll(desktopDir, 0o755)
+	cfg = defaultConfig()
+
+	a := filepath.Join(desktopDir, "A.lnk")
+	b := filepath.Join(desktopDir, "B.lnk")
+	c := filepath.Join(desktopDir, "C.lnk")
+	d := filepath.Join(desktopDir, "D.lnk")
+	for _, p := range []string{a, b, c, d} {
+		os.WriteFile(p, []byte("x"), 0o644)
+	}
+
+	// 追加 A、C
+	if n, _ := addQuickLaunchAt(0, a); n != 1 {
+		t.Fatalf("插入 A 失败")
+	}
+	if n, _ := addQuickLaunchAt(1, c); n != 1 {
+		t.Fatalf("插入 C 失败")
+	}
+	// 在中间位置 1 插入 B → [A, B, C]
+	if n, _ := addQuickLaunchAt(1, b); n != 1 {
+		t.Fatalf("中间插入 B 失败")
+	}
+	// 在最前面位置 0 插入 D → [D, A, B, C]
+	if n, _ := addQuickLaunchAt(0, d); n != 1 {
+		t.Fatalf("头部插入 D 失败")
+	}
+	want := []string{d, a, b, c}
+	for i, w := range want {
+		if cfg.QuickLaunch[i] != w {
+			t.Fatalf("插入顺序不符: got=%v want=%v", cfg.QuickLaunch, want)
+		}
+	}
+	// 拖入已存在的 C 到位置 1 → [D, C, A, B]
+	if added, moved := addQuickLaunchAt(1, c); added != 0 || moved != 1 {
+		t.Fatalf("移动已有项失败: added=%d moved=%d", added, moved)
+	}
+	want2 := []string{d, c, a, b}
+	for i, w := range want2 {
+		if cfg.QuickLaunch[i] != w {
+			t.Fatalf("移动顺序不符: got=%v want=%v", cfg.QuickLaunch, want2)
+		}
+	}
+}

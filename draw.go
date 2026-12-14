@@ -69,9 +69,11 @@ func newCanvas(w, h int32) *Canvas {
 
 // BackdropSample 保存窗口背后 1/4 降采样画面（仅占 20~120KB），用于 0~100% 无级可调真高斯毛玻璃。
 type BackdropSample struct {
-	raw    []uint32
-	w, h   int32
-	avgLum float64 // 平均亮度 0~255，亮白背景下自动增强文字护眼对比度
+	raw        []uint32
+	blurred    []uint32 // 按 blurPct 缓存的模糊结果，Dock 60fps 伸缩时 0ms 直接复用
+	blurredPct int
+	w, h       int32
+	avgLum     float64 // 平均亮度 0~255，亮白背景下自动增强文字护眼对比度
 }
 
 // captureBackdrop 抓取屏幕指定区域并 1/4 降采样，耗时 ~1ms；调用前确保本窗口不可见以免抓到自己。
@@ -108,15 +110,19 @@ func captureBackdrop(x, y, w, h int32) *BackdropSample {
 	return &BackdropSample{raw: raw, w: sw, h: sh, avgLum: lumSum / float64(max(len(bits), 1))}
 }
 
-// blurBackdrop 对降采样图跑 3-Pass 滑动窗口 Box Blur（数学上等价高斯模糊，耗时 <0.5ms）。
+// blurBackdrop 对降采样图跑 3-Pass 滑动窗口 Box Blur（数学上等价高斯模糊，耗时 <0.5ms，结果缓存在 sample 上）。
 func blurBackdrop(s *BackdropSample, blurPct int) []uint32 {
 	if s == nil || len(s.raw) == 0 {
 		return nil
+	}
+	if s.blurred != nil && s.blurredPct == blurPct {
+		return s.blurred
 	}
 	w, h := int(s.w), int(s.h)
 	cur := make([]uint32, len(s.raw))
 	copy(cur, s.raw)
 	if blurPct <= 0 {
+		s.blurred, s.blurredPct = cur, blurPct
 		return cur
 	}
 	rad := max(1, (blurPct*14+50)/100)
@@ -166,6 +172,7 @@ func blurBackdrop(s *BackdropSample, blurPct int) []uint32 {
 			}
 		}
 	}
+	s.blurred, s.blurredPct = cur, blurPct
 	return cur
 }
 
@@ -247,11 +254,13 @@ func (c *Canvas) presentLayered(hwnd uintptr) {
 	pReleaseDC.Call(0, hdc)
 }
 
-// drawLiquidGlass 绘制苹果 Liquid Glass 可调毛玻璃：
-// blur == 0 时为纯清透水滴玻璃；blur > 0 时使用 3-Pass 真高斯模糊 + 鲜活色彩增强 + 亮底护眼自适应，
-// 完美贴合大圆角，绝无 Windows Acrylic 的脏灰与 8px 尖角。
-func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *BackdropSample) {
+// drawLiquidGlassRect 在画布的指定子矩形 (gx0, gy0, gx1, gy1) 内绘制苹果 Liquid Glass 玻璃底座，
+// 让 Dock 放大伸展或图标冲破玻璃顶边跃出时，窗口本身不动且背景像素严格对齐桌面零抖动。
+func (c *Canvas) drawLiquidGlassRect(gx0, gy0, gx1, gy1, rad float64, opacity, blur int, dark bool, bd *BackdropSample) {
 	w, h := c.w, c.h
+	if gx1 <= gx0 || gy1 <= gy0 {
+		return
+	}
 	if opacity < 0 {
 		opacity = 0
 	} else if opacity > 100 {
@@ -269,35 +278,34 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *
 		blurred = blurBackdrop(bd, blur)
 	}
 
-	// 亮白背景自适应护眼层：若背后是纯白微信/文档窗口，自动叠加温和深色磨砂保证白色文字 100% 清晰
 	brightBoost := 0.0
 	if bd != nil && bd.avgLum > 135 {
 		brightBoost = math.Min((bd.avgLum-135.0)/115.0, 1.0)
 	}
 
 	margin := float64(sc(2))
-	cx, cy := float64(w)*0.5, float64(h)*0.5
-	hw, hh := float64(w)*0.5-margin, float64(h)*0.5-margin
+	cx, cy := (gx0+gx1)*0.5, (gy0+gy1)*0.5
+	hw, hh := (gx1-gx0)*0.5-margin, (gy1-gy0)*0.5-margin
+	if hw <= 1 || hh <= 1 {
+		return
+	}
 	r := math.Min(rad, math.Min(hw, hh))
 	rimW := float64(sc(14))
 
-	// 玻璃叠加色调与浓度
 	var tintR, tintG, tintB, tintA float64
 	if dark {
 		tintR, tintG, tintB = 18, 24, 36
 		tintA = 0.24 + op*0.64
 	} else if hasBlur {
-		// 模糊毛玻璃模式下：默认柔和微冷暗玻罩，亮白背景自动平滑加深护眼，色彩鲜活且白字极清晰
 		tintR, tintG, tintB = 22, 28, 42
 		tintA = 0.14 + op*0.52 + brightBoost*0.30
 		if tintA > 0.86 {
 			tintA = 0.86
 		}
 	} else {
-		// 0% 模糊纯透水滴模式：如果背后极亮也给一点柔和暗度防止白字消失
 		if brightBoost > 0.25 {
 			tintR, tintG, tintB = 20, 26, 38
-			tintA = (0.10 + op*0.50 + brightBoost*0.32)
+			tintA = 0.10 + op*0.50 + brightBoost*0.32
 		} else {
 			tintR, tintG, tintB = 240, 246, 255
 			tintA = 0.06 + op*0.58
@@ -314,7 +322,12 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *
 		bhF = float64(bhI-1) / math.Max(float64(h-1), 1)
 	}
 
-	for py := int32(0); py < h; py++ {
+	yStart := max(int32(math.Floor(gy0))-1, 0)
+	yEnd := min(int32(math.Ceil(gy1))+1, h)
+	xStart := max(int32(math.Floor(gx0))-1, 0)
+	xEnd := min(int32(math.Ceil(gx1))+1, w)
+
+	for py := yStart; py < yEnd; py++ {
 		fy := float64(py) + 0.5
 		ny := (fy - cy) * invHH
 		row := py * w
@@ -327,7 +340,7 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *
 			bfy = sy - float64(by0)
 		}
 
-		for px := int32(0); px < w; px++ {
+		for px := xStart; px < xEnd; px++ {
 			fx := float64(px) + 0.5
 			d := sdRoundRect(fx, fy, cx, cy, hw, hh, r)
 
@@ -351,7 +364,6 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *
 
 			var pr, pg, pb, pa float64
 			if hasBlur {
-				// 双线性采样模糊背景 + 苹果风微饱和度增益 (1.12x)，色彩晶莹不发灰
 				sx := float64(px) * bwF
 				bx0 := int32(sx)
 				bx1 := min(bx0+1, bwI-1)
@@ -372,12 +384,10 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *
 				bg = math.Max(0, math.Min(255, avg+(bg-avg)*1.12))
 				bb = math.Max(0, math.Min(255, avg+(bb-avg)*1.12))
 
-				// 叠加玻璃浓度底膜（输出不透明大圆角毛玻璃主体，外缘由 cov 平滑抗锯齿）
 				pr = br*(1-tintA) + tintR*tintA
 				pg = bg*(1-tintA) + tintG*tintA
 				pb = bb*(1-tintA) + tintB*tintA
 				pa = 255.0
-				// 顶部微妙天光
 				topL := math.Max(0, (0.35-ny)/1.35) * 16.0
 				pr += topL
 				pg += topL
@@ -391,7 +401,6 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *
 				pa = a + topL
 			}
 
-			// 苹果 Liquid Glass 边缘柔润乳白折射内光晕 (Inner Rim Glow)
 			distIn := -d
 			if distIn >= 0 && distIn < rimW {
 				u := 1.0 - distIn/rimW
@@ -414,7 +423,6 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *
 				}
 			}
 
-			// 1.4px 立体双对角镜面折射亮棱（左上主高光 + 右下透镜次高光）
 			edgeD := math.Abs(d+0.7) - 0.65
 			if edgeD < 0.5 {
 				ec := 0.5 - edgeD
@@ -445,7 +453,6 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *
 				}
 			}
 
-			// 最外侧 0.8px 精致边界轮廓
 			if d > -0.6 && d <= 0.5 {
 				oc := 1.0 - math.Abs(d+0.05)/0.65
 				if oc > 0 {
@@ -475,6 +482,10 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *
 			c.bits[row+px] = uint32(pa+0.5)<<24 | uint32(pr+0.5)<<16 | uint32(pg+0.5)<<8 | uint32(pb+0.5)
 		}
 	}
+}
+
+func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *BackdropSample) {
+	c.drawLiquidGlassRect(0, 0, float64(c.w), float64(c.h), rad, opacity, blur, dark, bd)
 }
 
 // drawSearchIcon 绘制极简抗锯齿放大镜小图标。
@@ -736,6 +747,127 @@ func thumbRect(t *Thumb, x, y, box int32) (dx, dy, dw, dh int32) {
 	dx = x + (box-dw)/2
 	dy = y + (box-dh)/2
 	return
+}
+
+// drawThumbFloat 使用浮点亚像素坐标绘制双线性缩放缩略图，彻底消除 Dock 连续缩放动画的 1px 抖动！
+func (c *Canvas) drawThumbFloat(t *Thumb, x, y, box, roundRad float64) {
+	if t == nil || len(t.pixels) == 0 || t.w <= 0 || t.h <= 0 || box <= 0.5 {
+		return
+	}
+	dw, dh := float64(t.w), float64(t.h)
+	if dw > box || dh > box || (t.opaque && (dw < box && dh < box)) {
+		if dw >= dh {
+			dh = math.Max(1, dh*box/dw)
+			dw = box
+		} else {
+			dw = math.Max(1, dw*box/dh)
+			dh = box
+		}
+	}
+	dx := x + (box-dw)*0.5
+	dy := y + (box-dh)*0.5
+
+	l := max(int32(math.Floor(dx)), c.clipRect.Left)
+	top := max(int32(math.Floor(dy)), c.clipRect.Top)
+	r := min(int32(math.Ceil(dx+dw)), c.clipRect.Right)
+	bot := min(int32(math.Ceil(dy+dh)), c.clipRect.Bottom)
+	if l >= r || top >= bot {
+		return
+	}
+	cx := dx + dw*0.5
+	cy := dy + dh*0.5
+	hw := dw * 0.5
+	hh := dh * 0.5
+	if roundRad > 0 {
+		roundRad = math.Min(roundRad, math.Min(hw, hh))
+	}
+
+	sxStep := float64(t.w) / dw
+	syStep := float64(t.h) / dh
+	maxX := float64(t.w - 1)
+	maxY := float64(t.h - 1)
+
+	for py := top; py < bot; py++ {
+		fyCenter := float64(py) + 0.5
+		sy := (fyCenter-dy)*syStep - 0.5
+		if sy < 0 {
+			sy = 0
+		} else if sy > maxY {
+			sy = maxY
+		}
+		y0 := int32(sy)
+		y1 := min(y0+1, t.h-1)
+		fy := sy - float64(y0)
+		// 边缘抗锯齿（消除上下 1px 跳动）
+		edgeY := 1.0
+		if fyCenter-dy < 0.5 {
+			edgeY = math.Max(0, fyCenter-dy+0.5)
+		} else if (dy+dh)-fyCenter < 0.5 {
+			edgeY = math.Max(0, (dy+dh)-fyCenter+0.5)
+		}
+		if edgeY <= 0 {
+			continue
+		}
+		row := py * c.w
+		srow0 := y0 * t.w
+		srow1 := y1 * t.w
+
+		for px := l; px < r; px++ {
+			fxCenter := float64(px) + 0.5
+			cov := edgeY
+			if roundRad > 0 {
+				d := sdRoundRect(fxCenter, fyCenter, cx, cy, hw, hh, roundRad)
+				if d >= 0.5 {
+					continue
+				}
+				if d > -0.5 {
+					cov = math.Min(cov, 0.5-d)
+				}
+			} else {
+				if fxCenter-dx < 0.5 {
+					cov *= math.Max(0, fxCenter-dx+0.5)
+				} else if (dx+dw)-fxCenter < 0.5 {
+					cov *= math.Max(0, (dx+dw)-fxCenter+0.5)
+				}
+			}
+			if cov <= 0 {
+				continue
+			}
+			sx := (fxCenter-dx)*sxStep - 0.5
+			if sx < 0 {
+				sx = 0
+			} else if sx > maxX {
+				sx = maxX
+			}
+			x0 := int32(sx)
+			x1 := min(x0+1, t.w-1)
+			fx := sx - float64(x0)
+
+			p00 := t.pixels[srow0+x0]
+			p10 := t.pixels[srow0+x1]
+			p01 := t.pixels[srow1+x0]
+			p11 := t.pixels[srow1+x1]
+
+			w00 := (1 - fx) * (1 - fy)
+			w10 := fx * (1 - fy)
+			w01 := (1 - fx) * fy
+			w11 := fx * fy
+
+			a := float64(p00>>24)*w00 + float64(p10>>24)*w10 + float64(p01>>24)*w01 + float64(p11>>24)*w11
+			rr := float64((p00>>16)&0xFF)*w00 + float64((p10>>16)&0xFF)*w10 + float64((p01>>16)&0xFF)*w01 + float64((p11>>16)&0xFF)*w11
+			gg := float64((p00>>8)&0xFF)*w00 + float64((p10>>8)&0xFF)*w10 + float64((p01>>8)&0xFF)*w01 + float64((p11>>8)&0xFF)*w11
+			bb := float64(p00&0xFF)*w00 + float64(p10&0xFF)*w10 + float64(p01&0xFF)*w01 + float64(p11&0xFF)*w11
+
+			if cov < 1 {
+				a *= cov
+				rr *= cov
+				gg *= cov
+				bb *= cov
+			}
+			src := uint32(a+0.5)<<24 | uint32(rr+0.5)<<16 | uint32(gg+0.5)<<8 | uint32(bb+0.5)
+			c.bits[row+px] = blendPremul(c.bits[row+px], src)
+		}
+	}
 }
 
 // drawThumb 将缩略图按比例双线性绘制进 box x box 区域内；roundRad > 0 时自动做圆角裁切。

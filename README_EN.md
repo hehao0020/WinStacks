@@ -59,11 +59,13 @@ Pure Go + native Win32 API · **Zero dependencies** · Single ~2.7 MB `.exe` · 
   - Optional switches to include **Desktop Shortcuts/Apps** (both User Desktop & Public Desktop `C:\Users\Public\Desktop`, with `.lnk` extensions hidden cleanly) and **Desktop Folders**.
   - Safely ignores active/locked files, browser download temp files (`.crdownload`, `.part`, `.tmp`), newly created items (2-minute rename grace period), and the archive root itself.
   - Built-in **Undo Last Organize**, **Dissolve Stack back to Desktop**, and **Release Disabled Categories**.
-- **Apple Liquid Glass UI & Quick-Launch Dock**
-  - Crisp 32-bit premultiplied alpha anti-aliased rendering with large rounded corners, soft inner rim refraction glow, and dual-diagonal specular borders — no muddy Windows Acrylic blur.
-  - **Drag & Drop Pinning**: Drag any app shortcut, file, or folder onto the bar (or right-click inside a stack → *Pin to Bar*) to add quick-launch icons separated by a subtle divider.
+- **Apple Liquid Glass UI & MacBook Wave Dock**
+  - Custom 3-pass Gaussian Liquid Glass blur with stepless `0%–100%` Blur & Opacity sliders, large rounded corners, soft inner rim refraction glow, dual-diagonal specular borders, and bright-background readability boost.
+  - **Authentic MacBook Wave Magnification (Dock Only)**: Continuous C² cosine-bell scaling (`1.54×` smooth pop-out above the glass rim), dynamic neighbor flow spacing, and floating-point subpixel rendering with zero jitter.
+  - **Drop-Anywhere Quick-Launch & Long-Press Reorder**: Drag any app/file/folder to any spot in the quick-launch section to insert right there; long-press (`~220ms`) any pinned app to lift and drag left/right to reorder in real time.
   - **Vertical Sidebar / Horizontal Dock**, **Auto-Hide Edge Strip**, and **Global Hotkey (`Alt + \``)** to summon stacks above fullscreen apps.
-- **Smooth 60fps Popup Interactions**
+- **Side-by-Side Split Folder Drawer & 60fps Popup Interactions**
+  - Click any folder in the expanded stack to keep the left folder list visible while opening a matching Liquid Glass side drawer right next to it (auto edge-aware placement, instant folder switching, nested subfolder drilling with `‹ Back` / `Backspace`).
   - Instant type-to-filter with blinking caret & Pinyin initials matching, arrow-key + `Enter` navigation, smooth inertia scrolling, one-click Time/Name sorting, and native OLE drag-out to chat/browser windows.
 
 ---

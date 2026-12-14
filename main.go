@@ -256,7 +256,10 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		if popupVisible {
 			renderPopup()
 		}
-		if wp == 1 && !popupVisible && !settingsVisible {
+		if sideVisible {
+			renderSide()
+		}
+		if wp == 1 && !popupVisible && !sideVisible && !settingsVisible {
 			pSetTimer.Call(hwnd, timerTrimMem, 1200, 0)
 		}
 		return 0

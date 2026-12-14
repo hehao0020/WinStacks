@@ -109,18 +109,18 @@ func requestThumbs(reqs []thumbReq) {
 }
 
 func requestPanelThumbs() {
-	inner := sc(34)
+	// 统一用 62px 高清源图，与展开面板共用缓存且 Dock 放大到 1.44x 时 1:1 清晰不糊
+	sz := sc(62)
 	reqs := make([]thumbReq, 0, len(visible)+len(quickItems))
 	for _, st := range visible {
 		if len(st.Items) > 0 {
 			it := &st.Items[0]
-			reqs = append(reqs, thumbReq{key: thumbKey(it, inner), path: it.Path, size: inner})
+			reqs = append(reqs, thumbReq{key: thumbKey(it, sz), path: it.Path, size: sz})
 		}
 	}
-	qSz := sc(40)
 	for i := range quickItems {
 		it := &quickItems[i]
-		reqs = append(reqs, thumbReq{key: thumbKey(it, qSz), path: it.Path, size: qSz})
+		reqs = append(reqs, thumbReq{key: thumbKey(it, sz), path: it.Path, size: sz})
 	}
 	requestThumbs(reqs)
 }
@@ -285,15 +285,14 @@ func sweepThumbs(valid map[string]bool) {
 // 既保证再次点开「应用/文件夹」0ms 秒显无加载，又防止内存无限增长。
 func trimThumbCache(maxEntries int) {
 	keep := map[string]bool{}
-	inner := sc(34)
+	sz := sc(62)
 	for _, s := range visible {
 		if len(s.Items) > 0 {
-			keep[thumbKey(&s.Items[0], inner)] = true
+			keep[thumbKey(&s.Items[0], sz)] = true
 		}
 	}
-	qSz := sc(40)
 	for i := range quickItems {
-		keep[thumbKey(&quickItems[i], qSz)] = true
+		keep[thumbKey(&quickItems[i], sz)] = true
 	}
 
 	thumbMu.Lock()

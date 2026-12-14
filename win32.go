@@ -204,8 +204,9 @@ const (
 	WS_EX_NOACTIVATE  = 0x08000000
 	ULW_ALPHA         = 2
 
-	SW_HIDE       = 0
-	SW_SHOWNORMAL = 1
+	SW_HIDE           = 0
+	SW_SHOWNORMAL     = 1
+	SW_SHOWNOACTIVATE = 4
 
 	SWP_NOSIZE       = 0x0001
 	SWP_NOZORDER     = 0x0004
@@ -350,6 +351,7 @@ var (
 	pSHFileOperationW            = modShell32.NewProc("SHFileOperationW")
 	pDragAcceptFiles             = modShell32.NewProc("DragAcceptFiles")
 	pDragQueryFileW              = modShell32.NewProc("DragQueryFileW")
+	pDragQueryPoint              = modShell32.NewProc("DragQueryPoint")
 	pDragFinish                  = modShell32.NewProc("DragFinish")
 
 	pOleInitialize = modOle32.NewProc("OleInitialize")
@@ -643,12 +645,14 @@ func pinyinInitials(s string) string {
 	return out.String()
 }
 
-// droppedFiles 解析 WM_DROPFILES 拖入窗口的文件路径列表并释放 HDROP。
-func droppedFiles(hDrop uintptr) []string {
+// droppedFiles 解析 WM_DROPFILES 拖入窗口的文件路径列表与精确落点坐标，并释放 HDROP。
+func droppedFiles(hDrop uintptr) ([]string, POINT) {
 	defer pDragFinish.Call(hDrop)
+	var pt POINT
+	pDragQueryPoint.Call(hDrop, uintptr(unsafe.Pointer(&pt)))
 	cnt, _, _ := pDragQueryFileW.Call(hDrop, 0xFFFFFFFF, 0, 0)
 	if cnt == 0 || cnt > 64 {
-		return nil
+		return nil, pt
 	}
 	res := make([]string, 0, cnt)
 	var buf [520]uint16
@@ -658,5 +662,5 @@ func droppedFiles(hDrop uintptr) []string {
 			res = append(res, syscall.UTF16ToString(buf[:n]))
 		}
 	}
-	return res
+	return res, pt
 }

@@ -20,33 +20,36 @@ const (
 )
 
 var (
-	popupHwnd       uintptr
-	popupSurf       GlassSurface
-	popupBackdrop   *BackdropSample // 打开前抓一帧 1/4 降采样背景，关面板即释放(0 后台内存)
-	popupStack      *Stack
-	popupCurDir     string      // 当前浏览目录（初始为 popupStack.Dir，点子文件夹原地钻入）
-	popupDirStack   []string    // 上一级目录栈
-	popupRawItems   []StackItem // 当前浏览目录内的原始项
-	popupItems      []*StackItem
-	popupQuery      string
-	popupVisible    bool
-	popupCaretOn    bool
-	popupScroll     float64
-	popupTarget     float64
-	popupAnimOn     bool
-	popupHover      = -1 // >=0 网格项; -2 打开文件夹; -3 排序; -4 清除搜索; -5 搜索框; -6 返回上一级
-	popupSelected   = -1
-	popupTracking   bool
-	popupDown       = -1
-	popupDownX      int32
-	popupDownY      int32
-	popupLinkRect   RECT
-	popupSortRect   RECT
-	popupSearchRect RECT
-	popupClearRect  RECT
-	popupBackRect   RECT
-	lastPopupClose  time.Time
-	lastPopupClosed *Stack
+	popupHwnd          uintptr
+	popupSurf          GlassSurface
+	popupBackdrop      *BackdropSample // 打开前抓一帧 1/4 降采样背景，关面板即释放(0 后台内存)
+	popupStack         *Stack
+	popupCurDir        string      // 当前浏览目录
+	popupDirStack      []string    // 上一级目录栈
+	popupActiveDir     string      // 当前正在右侧分栏展示的文件夹路径
+	popupTransitioning bool        // 内部隐藏抓背景/切换叠放/弹出分栏期间阻止 WM_ACTIVATE 误触发 hidePopup
+	popupMenuOpen      bool        // 右键菜单弹出期间防止误触发失焦关闭
+	popupRawItems      []StackItem // 当前浏览目录内的原始项
+	popupItems         []*StackItem
+	popupQuery         string
+	popupVisible       bool
+	popupCaretOn       bool
+	popupScroll        float64
+	popupTarget        float64
+	popupAnimOn        bool
+	popupHover         = -1 // >=0 网格项; -2 打开文件夹; -3 排序; -4 清除搜索; -5 搜索框; -6 返回上一级
+	popupSelected      = -1
+	popupTracking      bool
+	popupDown          = -1
+	popupDownX         int32
+	popupDownY         int32
+	popupLinkRect      RECT
+	popupSortRect      RECT
+	popupSearchRect    RECT
+	popupClearRect     RECT
+	popupBackRect      RECT
+	lastPopupClose     time.Time
+	lastPopupClosed    *Stack
 )
 
 type popupGeom struct {
@@ -161,6 +164,7 @@ func createPopup() {
 		uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(u16("叠放"))),
 		WS_POPUP, 0, 0, 10, 10, 0, 0, hInstance, 0)
 	applyPopupTheme()
+	createSide()
 }
 
 func applyPopupTheme() {
@@ -171,11 +175,13 @@ func applyPopupTheme() {
 	if popupVisible {
 		renderPopup()
 	}
+	applySideTheme()
 }
 
 func calcPopupPos() (int32, int32, popupGeom) {
 	g := geometry()
 	pr := windowRect(panelHwnd)
+	gr := panelGlassRect()
 	idx := 0
 	for i, s := range visible {
 		if s == popupStack {
@@ -188,18 +194,18 @@ func calcPopupPos() (int32, int32, popupGeom) {
 	if isHorizontal() {
 		slotCX := pr.Left + (sr.Left+sr.Right)/2
 		x = slotCX - g.w/2
-		if (pr.Top+pr.Bottom)/2 > (wa.Top+wa.Bottom)/2 {
-			y = pr.Top - g.h - sc(10)
+		if (gr.Top+gr.Bottom)/2 > (wa.Top+wa.Bottom)/2 {
+			y = gr.Top - g.h - sc(12)
 		} else {
-			y = pr.Bottom + sc(10)
+			y = gr.Bottom + sc(12)
 		}
 	} else {
 		slotCY := pr.Top + (sr.Top+sr.Bottom)/2
 		y = slotCY - g.h/2
-		if (pr.Left+pr.Right)/2 > (wa.Left+wa.Right)/2 {
-			x = pr.Left - g.w - sc(10)
+		if (gr.Left+gr.Right)/2 > (wa.Left+wa.Right)/2 {
+			x = gr.Left - g.w - sc(12)
 		} else {
-			x = pr.Right + sc(10)
+			x = gr.Right + sc(12)
 		}
 	}
 	y = max(wa.Top+sc(8), min(y, wa.Bottom-g.h-sc(8)))
@@ -210,15 +216,20 @@ func calcPopupPos() (int32, int32, popupGeom) {
 func positionPopup(recapture bool) {
 	x, y, g := calcPopupPos()
 	if recapture {
+		prev := popupTransitioning
+		popupTransitioning = true
 		if popupVisible {
 			pShowWindow.Call(popupHwnd, SW_HIDE)
 		}
 		popupBackdrop = captureBackdrop(x, y, g.w, g.h)
+		pSetWindowPos.Call(popupHwnd, HWND_TOPMOST, uintptr(x), uintptr(y), uintptr(g.w), uintptr(g.h), SWP_NOACTIVATE)
+		if popupVisible {
+			pShowWindow.Call(popupHwnd, SW_SHOWNORMAL)
+		}
+		popupTransitioning = prev
+		return
 	}
 	pSetWindowPos.Call(popupHwnd, HWND_TOPMOST, uintptr(x), uintptr(y), uintptr(g.w), uintptr(g.h), SWP_NOACTIVATE)
-	if recapture && popupVisible {
-		pShowWindow.Call(popupHwnd, SW_SHOWNORMAL)
-	}
 }
 
 func togglePopup(i int) {
@@ -242,16 +253,21 @@ func resetPopupCaret() {
 }
 
 func showPopup(st *Stack) {
+	popupTransitioning = true
+	defer func() { popupTransitioning = false }()
+
+	hideSide()
 	popupStack = st
 	popupCurDir = st.Dir
 	popupDirStack = nil
+	popupActiveDir = ""
 	popupRawItems = st.Items
 	popupQuery = ""
 	popupScroll, popupTarget = 0, 0
 	popupHover, popupSelected, popupDown = -1, -1, -1
 	rebuildPopupItems()
 
-	// 在弹窗显示前先抓一帧纯净的背后画面（0 闪烁，~1ms）
+	// 在弹窗显示前先抓一帧纯净的背后画面（0 闪烁，~1ms；popupTransitioning 防止 SW_HIDE 重入 hidePopup 清空数据）
 	x, y, g := calcPopupPos()
 	if !popupVisible {
 		popupBackdrop = captureBackdrop(x, y, g.w, g.h)
@@ -311,10 +327,10 @@ func goBackFolder() {
 	requestVisiblePopupThumbs()
 }
 
-// openPopupItem 点击或回车打开面板内的项目：文件夹原地展开，其余直接启动/打开。
+// openPopupItem 点击或回车打开面板内的项目：文件夹在右侧分栏展开内容（保留左侧列表不跳走），其余直接启动/打开。
 func openPopupItem(path string) {
 	if isDirPath(path) {
-		enterSubFolder(path)
+		openSideFolder(path)
 		return
 	}
 	hidePopup()
@@ -339,6 +355,7 @@ func hidePopup() {
 	if !popupVisible {
 		return
 	}
+	hideSide()
 	stopPopupAnim()
 	pKillTimer.Call(popupHwnd, timerPopupCaret)
 	popupCaretOn = false
@@ -398,6 +415,7 @@ func popupRefresh() {
 	positionPopup(false)
 	renderPopup()
 	requestVisiblePopupThumbs()
+	sideRefresh()
 }
 
 func ensureSelectedVisible() {
@@ -477,7 +495,10 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 1
 	case WM_ACTIVATE:
 		if wp&0xFFFF == 0 {
-			hidePopup()
+			// 内部切换叠放/抓背景/打开右侧栏/右键菜单期间不关闭；点击桌面或其他应用时双栏一起关闭
+			if !popupTransitioning && !popupMenuOpen && (!sideVisible || lp != sideHwnd) {
+				hidePopup()
+			}
 		}
 	case WM_TIMER:
 		if wp == timerPopupAnim {
@@ -522,6 +543,9 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 				rebuildPopupItems()
 				renderPopup()
 				requestVisiblePopupThumbs()
+			} else if sideVisible {
+				hideSide()
+				renderPopup()
 			} else {
 				hidePopup()
 			}
@@ -713,7 +737,7 @@ func itemMenu(path string) {
 	isDir := isDirPath(path)
 	openText := "打开"
 	if isDir {
-		openText = "在面板中进入文件夹"
+		openText = "在右侧分栏展示内容"
 	}
 	items := []menuItem{
 		{ID: 1, Text: openText},
@@ -728,7 +752,10 @@ func itemMenu(path string) {
 		menuItem{ID: 3, Text: "放回桌面（保持不收纳）"},
 		menuItem{ID: 4, Text: "删除（移到回收站）"},
 	)
-	switch trackMenu(popupHwnd, items) {
+	popupMenuOpen = true
+	cmd := trackMenu(popupHwnd, items)
+	popupMenuOpen = false
+	switch cmd {
 	case 1:
 		openPopupItem(path)
 	case 6:
@@ -875,13 +902,19 @@ func renderPopup() {
 			if y+g.cellH < g.header || y > h {
 				continue
 			}
-			if i == popupHover || i == popupSelected {
+			isActive := popupActiveDir != "" && strings.EqualFold(it.Path, popupActiveDir)
+			if i == popupHover || i == popupSelected || isActive {
 				bg := colGlassHover
+				border := colGlassBorder
 				if i == popupSelected {
 					bg = colGlassSel
 				}
+				if isActive {
+					bg = argb(76, 255, 255, 255)
+					border = argb(195, 255, 255, 255)
+				}
 				cv.fillRound(float64(x+sc(4)), float64(y+sc(4)), float64(x+g.cellW-sc(4)), float64(y+g.cellH-sc(2)), float64(sc(13)), bg)
-				cv.strokeRound(float64(x+sc(4))+0.5, float64(y+sc(4))+0.5, float64(x+g.cellW-sc(4))-0.5, float64(y+g.cellH-sc(2))-0.5, float64(sc(13)), 1.0, colGlassBorder)
+				cv.strokeRound(float64(x+sc(4))+0.5, float64(y+sc(4))+0.5, float64(x+g.cellW-sc(4))-0.5, float64(y+g.cellH-sc(2))-0.5, float64(sc(13)), 1.2, border)
 			}
 			ix := x + (g.cellW-T)/2
 			iy := y + sc(11)

@@ -2,6 +2,16 @@
 
 All notable changes to **WinStacks** will be documented in this file.
 
+## [v1.2.0] - 2026-12-14
+
+### ✨ Features & Polish
+- **Authentic MacBook / MyDockFinder Wave Magnification (Dock Only)**: Rewrote Dock magnification with a continuous C² cosine-bell curve computed from continuous pixel distance, liquid damping, floating-point subpixel bilinear thumbnail rendering (`drawThumbFloat`), Z-ordered rendering, and transparent pop-out headroom — icons smoothly magnify up to `1.54×`, push neighbors apart cleanly, and rise above the glass top rim with **zero jitter** and zero background drift. Expanded popups remain calm and stationary.
+- **Side-by-Side Split Folder Drawer**: Clicking any folder inside an expanded stack keeps the left folder list intact and opens a matching Apple Liquid Glass side drawer right next to it (auto-flipping left or nudging to fit screen edges). Switch folders in one click without losing context, drill into nested subfolders (`‹ Back` / `Backspace`), search, sort, drag files out, and automatically release all canvas/backdrop memory on close (~0.34 MB idle RAM).
+- **Drop-Anywhere Quick-Launch Insertion & Long-Press Drag Reordering**: External drag-and-drop onto the Dock now reads exact drop coordinates (`DragQueryPoint`) to insert into any position of the quick-launch area; long-pressing (~220ms) any quick-launch icon lifts it up with a glowing ring so you can drag left/right (or up/down in vertical mode) to reorder in real time.
+
+### 🐛 Fixes
+- Fixed a re-entrant `WM_ACTIVATE` race during `ShowWindow(SW_HIDE)` when switching directly between open Dock stacks, which occasionally caused the newly opened stack popup to display `0 项 / 此文件夹为空`.
+
 ## [v1.1.0] - 2026-12-14
 
 ### ✨ Features & Polish
