@@ -302,16 +302,16 @@ func stepPanelAnim() bool {
 			}
 			switch dist {
 			case 0:
-				target = 1.20 // 苹果 Dock 主悬停图标放大
+				target = 1.18 // 桌面 Dock 主悬停图标平滑放大
 			case 1:
-				target = 1.08 // 紧邻左右图标波浪联动微放大
+				target = 1.07 // 紧邻左右图标波浪联动微放大
 			}
 		}
 		ds := target - panelScales[i]
-		if math.Abs(ds) < 0.005 {
+		if math.Abs(ds) < 0.004 {
 			panelScales[i] = target
 		} else {
-			panelScales[i] += ds * 0.32
+			panelScales[i] += ds * 0.26
 			moving = true
 		}
 	}
@@ -736,13 +736,12 @@ func renderPanel() {
 		}
 		scVal := panelScales[i]
 		if i == panelOpen {
-			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(58, 255, 255, 255))
-			cv.strokeRound(float64(r.Left)+0.5, float64(r.Top)+0.5, float64(r.Right)-0.5, float64(r.Bottom)-0.5, float64(sc(12)), 1.0, argb(125, 255, 255, 255))
-		} else if !panelHover.isQuick && panelHover.index == i {
-			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(36, 255, 255, 255))
+			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(52, 255, 255, 255))
+			cv.strokeRound(float64(r.Left)+0.5, float64(r.Top)+0.5, float64(r.Right)-0.5, float64(r.Bottom)-0.5, float64(sc(12)), 1.0, argb(120, 255, 255, 255))
 		}
-		lift := int32((scVal-1.0)*float64(sc(15)) + 0.5)
-		drawStackIconScaled(cv, st, cx, r.Top+sc(5)-lift, scVal)
+		// 仿 macOS 原生 Dock：悬停不套呆板方框，图标本身丝滑放大微浮起
+		lift := int32((scVal-1.0)*float64(sc(12)) + 0.5)
+		drawStackIconScaled(cv, st, cx, r.Top+sc(6)-lift, scVal)
 		flags := uint32(DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
 		cv.drawText(st.Name, r.Left+sc(2), r.Top+sc(54), r.Right-sc(2), r.Top+sc(71), fontLabel, colTextWhite, shadowA, flags)
 	}
@@ -768,13 +767,10 @@ func renderPanel() {
 			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(1, 0, 0, 0))
 		}
 		scVal := panelScales[len(visible)+i]
-		if panelHover.isQuick && panelHover.index == i {
-			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(36, 255, 255, 255))
-		}
 		qSz := int32(float64(baseQ)*scVal + 0.5)
-		lift := int32((scVal-1.0)*float64(sc(15)) + 0.5)
+		lift := int32((scVal-1.0)*float64(sc(12)) + 0.5)
 		ix := cx - qSz/2
-		iy := r.Top + sc(11) + (baseQ-qSz)/2 - lift
+		iy := r.Top + sc(12) + (baseQ-qSz)/2 - lift
 		if t := getThumbCached(it, sc(40)); t != nil {
 			if t.opaque {
 				dx, dy, dw, dh := thumbRect(t, ix, iy, qSz)

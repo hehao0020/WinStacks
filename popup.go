@@ -28,7 +28,6 @@ var (
 	popupDirStack   []string    // 上一级目录栈
 	popupRawItems   []StackItem // 当前浏览目录内的原始项
 	popupItems      []*StackItem
-	popupScales     []float64 // 苹果风悬停放大动画值 (1.0 -> 1.18)
 	popupQuery      string
 	popupVisible    bool
 	popupCaretOn    bool
@@ -98,7 +97,6 @@ func geometry() popupGeom {
 func rebuildPopupItems() {
 	if popupStack == nil {
 		popupItems = nil
-		popupScales = nil
 		return
 	}
 	q := strings.ToLower(strings.TrimSpace(popupQuery))
@@ -119,12 +117,6 @@ func rebuildPopupItems() {
 		})
 	}
 	popupItems = list
-	if len(popupScales) != len(popupItems) {
-		popupScales = make([]float64, len(popupItems))
-		for i := range popupScales {
-			popupScales[i] = 1.0
-		}
-	}
 	if popupSelected >= len(popupItems) {
 		popupSelected = len(popupItems) - 1
 	}
@@ -356,7 +348,6 @@ func hidePopup() {
 	popupCurDir = ""
 	popupRawItems = nil
 	popupItems = nil
-	popupScales = nil
 	popupBackdrop = nil
 	pShowWindow.Call(popupHwnd, SW_HIDE)
 	lastPopupClose, lastPopupClosed = time.Now(), popupStack
@@ -465,30 +456,14 @@ func popupHit(x, y int32) int {
 }
 
 func stepPopupAnim() bool {
-	moving := false
-	// 1. 惯性平滑滚动
+	// 仅做滚轮惯性平滑滚动；展开面板内图标稳稳不动不缩放
 	diff := popupTarget - popupScroll
 	if math.Abs(diff) < 0.7 {
 		popupScroll = popupTarget
-	} else {
-		popupScroll += diff * 0.30
-		moving = true
+		return false
 	}
-	// 2. 苹果风图标 60fps 平滑悬停放大动画 (1.0 <-> 1.18)
-	for i := range popupScales {
-		target := 1.0
-		if i == popupHover || i == popupSelected {
-			target = 1.18
-		}
-		ds := target - popupScales[i]
-		if math.Abs(ds) < 0.005 {
-			popupScales[i] = target
-		} else {
-			popupScales[i] += ds * 0.32
-			moving = true
-		}
-	}
-	return moving
+	popupScroll += diff * 0.30
+	return true
 }
 
 func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
@@ -584,14 +559,12 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 					popupSelected++
 				}
 				ensureSelectedVisible()
-				startPopupAnim()
 				renderPopup()
 			}
 		case VK_LEFT:
 			if popupSelected > 0 {
 				popupSelected--
 				ensureSelectedVisible()
-				startPopupAnim()
 				renderPopup()
 			}
 		case VK_DOWN:
@@ -602,14 +575,12 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 					popupSelected = min(popupSelected+int(g.cols), len(popupItems)-1)
 				}
 				ensureSelectedVisible()
-				startPopupAnim()
 				renderPopup()
 			}
 		case VK_UP:
 			if popupSelected >= 0 {
 				popupSelected = max(popupSelected-int(g.cols), 0)
 				ensureSelectedVisible()
-				startPopupAnim()
 				renderPopup()
 			}
 		}
@@ -633,7 +604,6 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		if h := popupHit(x, y); h != popupHover {
 			popupHover = h
-			startPopupAnim()
 			renderPopup()
 		}
 		return 0
@@ -641,7 +611,6 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		popupTracking = false
 		if popupHover != -1 {
 			popupHover = -1
-			startPopupAnim()
 			renderPopup()
 		}
 		return 0
@@ -897,7 +866,7 @@ func renderPopup() {
 		}
 		cv.drawText(msg, g.pad, g.header, w-g.pad, h-g.pad, fontName, colTextSub, 140, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 	} else {
-		baseT := sc(60)
+		T := sc(62)
 		scrollI := int32(popupScroll + 0.5)
 		for i, it := range popupItems {
 			row, col := int32(i)/g.cols, int32(i)%g.cols
@@ -905,10 +874,6 @@ func renderPopup() {
 			y := g.header + row*g.cellH - scrollI
 			if y+g.cellH < g.header || y > h {
 				continue
-			}
-			scVal := 1.0
-			if i < len(popupScales) {
-				scVal = popupScales[i]
 			}
 			if i == popupHover || i == popupSelected {
 				bg := colGlassHover
@@ -918,16 +883,12 @@ func renderPopup() {
 				cv.fillRound(float64(x+sc(4)), float64(y+sc(4)), float64(x+g.cellW-sc(4)), float64(y+g.cellH-sc(2)), float64(sc(13)), bg)
 				cv.strokeRound(float64(x+sc(4))+0.5, float64(y+sc(4))+0.5, float64(x+g.cellW-sc(4))-0.5, float64(y+g.cellH-sc(2))-0.5, float64(sc(13)), 1.0, colGlassBorder)
 			}
-			// 按动画缩放系数动态放大图标并轻微上浮，模拟苹果 iOS/macOS 交互手感
-			T := int32(float64(baseT)*scVal + 0.5)
-			lift := int32((scVal-1.0)*float64(sc(14)) + 0.5)
 			ix := x + (g.cellW-T)/2
-			iy := y + sc(12) + (baseT-T)/2 - lift
-			if t := getThumbCached(it, sc(62)); t != nil {
+			iy := y + sc(11)
+			if t := getThumbCached(it, T); t != nil {
 				if t.opaque {
 					dx, dy, dw, dh := thumbRect(t, ix, iy, T)
-					shA := byte(min(48+int((scVal-1.0)*180), 92))
-					cv.drawSoftShadow(float64(dx), float64(dy+sc(2)), float64(dx+dw), float64(dy+dh+sc(2)), float64(sc(7)), float64(sc(5)), shA)
+					cv.drawSoftShadow(float64(dx), float64(dy+sc(2)), float64(dx+dw), float64(dy+dh+sc(2)), float64(sc(7)), float64(sc(5)), 48)
 					cv.drawThumb(t, ix, iy, T, float64(sc(7)))
 					cv.strokeRound(float64(dx)+0.5, float64(dy)+0.5, float64(dx+dw)-0.5, float64(dy+dh)-0.5, float64(sc(7)), 1.0, argb(125, 255, 255, 255))
 				} else {
@@ -937,7 +898,7 @@ func renderPopup() {
 				cv.fillRound(float64(ix+sc(7)), float64(iy+sc(7)), float64(ix+T-sc(7)), float64(iy+T-sc(7)), float64(sc(10)), argb(36, 255, 255, 255))
 				cv.strokeRound(float64(ix+sc(7))+0.5, float64(iy+sc(7))+0.5, float64(ix+T-sc(7))-0.5, float64(iy+T-sc(7))-0.5, float64(sc(10)), 1.0, colGlassHair)
 			}
-			cv.drawText(it.Name, x+sc(6), y+sc(12)+baseT+sc(5), x+g.cellW-sc(6), y+g.cellH-sc(4), fontName, colTextWhite, 165,
+			cv.drawText(it.Name, x+sc(6), iy+T+sc(5), x+g.cellW-sc(6), y+g.cellH-sc(4), fontName, colTextWhite, 165,
 				DT_CENTER|DT_WORDBREAK|DT_EDITCONTROL|DT_END_ELLIPSIS)
 		}
 	}
