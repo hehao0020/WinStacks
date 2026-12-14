@@ -332,6 +332,8 @@ var (
 	pSelectObject       = modGdi32.NewProc("SelectObject")
 	pDeleteObject       = modGdi32.NewProc("DeleteObject")
 	pDeleteDC           = modGdi32.NewProc("DeleteDC")
+	pStretchBlt         = modGdi32.NewProc("StretchBlt")
+	pSetStretchBltMode  = modGdi32.NewProc("SetStretchBltMode")
 	pSetBkMode          = modGdi32.NewProc("SetBkMode")
 	pSetTextColor       = modGdi32.NewProc("SetTextColor")
 	pCreateFontW        = modGdi32.NewProc("CreateFontW")

@@ -284,6 +284,7 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case WM_SETTINGCHANGE, WM_DISPLAYCHANGE:
+		panelBackdrop = nil
 		updatePanel()
 	case WM_DESTROY:
 		pPostQuitMessage.Call(0)

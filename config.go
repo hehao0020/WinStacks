@@ -40,7 +40,8 @@ type Config struct {
 	AutoOrganize    bool       `json:"autoOrganize"`
 	ShowPanel       bool       `json:"showPanel"`
 	Theme           string     `json:"theme"`        // glass(毛玻璃) / clear(纯透明无框) / frosted(深色磨砂)
-	GlassOpacity    int        `json:"glassOpacity"` // 毛玻璃透明度 0~100（无级调节，0=最通透，100=最厚实）
+	GlassOpacity    int        `json:"glassOpacity"` // 玻璃浓度 0~100（无级调节，0=最通透，100=最厚实）
+	GlassBlur       int        `json:"glassBlur"`    // 毛玻璃模糊度 0~100（无级调节，0=无虚化，100=深度柔焦模糊）
 	Layout          string     `json:"layout"`       // vertical(竖排) / horizontal(横排)
 	AutoHide        bool       `json:"autoHide"`     // 是否开启贴边自动收起
 	Hotkey          bool       `json:"hotkey"`       // 是否开启全局快捷键呼出 (Alt+`)
@@ -88,7 +89,8 @@ func defaultConfig() *Config {
 		AutoOrganize:  true,
 		ShowPanel:     true,
 		Theme:         "glass",
-		GlassOpacity:  12,
+		GlassOpacity:  22,
+		GlassBlur:     45,
 		Layout:        "vertical",
 		AutoHide:      false,
 		Hotkey:        true,
@@ -138,6 +140,11 @@ func loadConfig() bool {
 		c.GlassOpacity = 0
 	} else if c.GlassOpacity > 100 {
 		c.GlassOpacity = 100
+	}
+	if c.GlassBlur < 0 {
+		c.GlassBlur = 0
+	} else if c.GlassBlur > 100 {
+		c.GlassBlur = 100
 	}
 	if c.SortMode != "time" && c.SortMode != "name" {
 		c.SortMode = "time"

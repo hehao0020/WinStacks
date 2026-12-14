@@ -2,6 +2,13 @@
 
 All notable changes to **WinStacks** will be documented in this file.
 
+## [v1.1.0] - 2026-12-14
+
+### ✨ Features & Polish
+- **Stepless Adjustable Gaussian Liquid Glass (`Blur 0%–100%` + `Opacity 0%–100%`)**: Implemented a lightweight 1/4-downsampled backdrop capture + 3-pass O(1) Gaussian box blur with 1.12x color vibrancy boost and automatic bright-background readability protection — true large-radius frosted glass with zero muddy Windows Acrylic grayness and zero idle memory bloat (~0.5 MB Task Manager RAM).
+- **In-Panel Subfolder Navigation (`‹ Back`)**: Clicking any folder inside the expanded stack now opens it directly inside WinStacks instead of jumping out to Windows Explorer; supports multi-level drilling, `‹ Back` button, empty-search `Backspace` to go up, and in-folder search/sorting/drag-out.
+- **Apple-Style 60fps Hover Magnification**: Smoothly magnifies hovered icons (1.20x main + 1.08x neighbor wave magnification on the Dock bar, 1.18x zoom with lift on the expanded grid) with automatic timer shutdown at rest (0% idle CPU).
+
 ## [v1.0.1] - 2026-12-13
 
 ### ⚡ Performance

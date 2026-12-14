@@ -1,11 +1,12 @@
 package main
 
-// 展开面板：60fps 缓存渲染 + 异步短命缩略图（零卡顿）+ 惯性平滑滚动 +
-// 直接打字拼音首字母秒搜 + 一键排序切换 + 方向键/回车导航。
+// 展开面板：苹果可调毛玻璃 + 内部浏览子文件夹(返回上一级) + 苹果风 60fps 图标悬停放大 +
+// 惯性平滑滚动 + 直接打字拼音首字母秒搜 + 一键排序切换。
 
 import (
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -21,16 +22,21 @@ const (
 var (
 	popupHwnd       uintptr
 	popupSurf       GlassSurface
+	popupBackdrop   *BackdropSample // 打开前抓一帧 1/4 降采样背景，关面板即释放(0 后台内存)
 	popupStack      *Stack
-	popupItems      []*StackItem // 经过搜索过滤与排序后的展示列表
+	popupCurDir     string      // 当前浏览目录（初始为 popupStack.Dir，点子文件夹原地钻入）
+	popupDirStack   []string    // 上一级目录栈
+	popupRawItems   []StackItem // 当前浏览目录内的原始项
+	popupItems      []*StackItem
+	popupScales     []float64 // 苹果风悬停放大动画值 (1.0 -> 1.18)
 	popupQuery      string
 	popupVisible    bool
-	popupCaretOn    bool // 搜索框输入光标闪烁状态
+	popupCaretOn    bool
 	popupScroll     float64
 	popupTarget     float64
 	popupAnimOn     bool
-	popupHover      = -1 // >=0 网格项; -2 打开文件夹; -3 排序按钮; -4 清除搜索; -5 搜索框
-	popupSelected   = -1 // 键盘方向键选中项
+	popupHover      = -1 // >=0 网格项; -2 打开文件夹; -3 排序; -4 清除搜索; -5 搜索框; -6 返回上一级
+	popupSelected   = -1
 	popupTracking   bool
 	popupDown       = -1
 	popupDownX      int32
@@ -39,6 +45,7 @@ var (
 	popupSortRect   RECT
 	popupSearchRect RECT
 	popupClearRect  RECT
+	popupBackRect   RECT
 	lastPopupClose  time.Time
 	lastPopupClosed *Stack
 )
@@ -48,21 +55,40 @@ type popupGeom struct {
 	cellW, cellH, header, pad, w, h int32
 }
 
+func isDirPath(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+func popupTitleText() string {
+	if len(popupDirStack) > 0 && popupCurDir != "" {
+		return filepath.Base(popupCurDir)
+	}
+	if popupStack != nil {
+		return popupStack.Name
+	}
+	return ""
+}
+
 func geometry() popupGeom {
-	// 列数按整个分类总项数固定，搜索过滤时窗口不忽大忽小跳动
-	total := int32(len(popupStack.Items))
+	total := int32(len(popupRawItems))
+	if popupStack != nil && len(popupDirStack) == 0 {
+		total = int32(len(popupStack.Items))
+	}
 	shown := int32(len(popupItems))
 	g := popupGeom{cellW: sc(108), cellH: sc(122), header: sc(54), pad: sc(16)}
 	switch {
 	case total > 16:
 		g.cols = 5
-	case total < 4:
-		g.cols = max(total, 4) // 保证顶栏搜索胶囊+排序按钮有充足宽度
 	default:
 		g.cols = 4
 	}
 	g.rows = max((shown+g.cols-1)/g.cols, 1)
-	maxVis := max(min((total+g.cols-1)/g.cols, 4), 1)
+	maxVis := max(min((max(total, 1)+g.cols-1)/g.cols, 4), 1)
+	if len(popupDirStack) > 0 {
+		// 钻进子文件夹时保持稳重舒展的视口高度，不剧烈跳变
+		maxVis = max(min(g.rows, 4), 2)
+	}
 	g.visRows = maxVis
 	g.w = g.pad*2 + g.cols*g.cellW + sc(8)
 	g.h = g.header + g.visRows*g.cellH + g.pad
@@ -72,12 +98,13 @@ func geometry() popupGeom {
 func rebuildPopupItems() {
 	if popupStack == nil {
 		popupItems = nil
+		popupScales = nil
 		return
 	}
 	q := strings.ToLower(strings.TrimSpace(popupQuery))
-	list := make([]*StackItem, 0, len(popupStack.Items))
-	for i := range popupStack.Items {
-		it := &popupStack.Items[i]
+	list := make([]*StackItem, 0, len(popupRawItems))
+	for i := range popupRawItems {
+		it := &popupRawItems[i]
 		if q == "" || strings.Contains(it.SearchKey, q) {
 			list = append(list, it)
 		}
@@ -92,6 +119,12 @@ func rebuildPopupItems() {
 		})
 	}
 	popupItems = list
+	if len(popupScales) != len(popupItems) {
+		popupScales = make([]float64, len(popupItems))
+		for i := range popupScales {
+			popupScales[i] = 1.0
+		}
+	}
 	if popupSelected >= len(popupItems) {
 		popupSelected = len(popupItems) - 1
 	}
@@ -115,7 +148,6 @@ func requestVisiblePopupThumbs() {
 	endRow := min(startRow+g.visRows+3, g.rows)
 	startIdx := int(startRow * g.cols)
 	endIdx := min(int(endRow*g.cols), len(popupItems))
-	// 优先加载当前视口与临近行，顺便预热剩余项（上限 80）存入本地磁盘缓存，滚轮滚动全程秒显
 	reqs := make([]thumbReq, 0, min(len(popupItems), 80))
 	for i := startIdx; i < endIdx; i++ {
 		it := popupItems[i]
@@ -143,14 +175,13 @@ func applyPopupTheme() {
 	if popupHwnd == 0 {
 		return
 	}
-	// 关闭发灰虚化，采用苹果大圆角清透液态玻璃
 	applyBackdrop(popupHwnd, accentDisabled, 0, false)
 	if popupVisible {
 		renderPopup()
 	}
 }
 
-func positionPopup() {
+func calcPopupPos() (int32, int32, popupGeom) {
 	g := geometry()
 	pr := windowRect(panelHwnd)
 	idx := 0
@@ -181,7 +212,21 @@ func positionPopup() {
 	}
 	y = max(wa.Top+sc(8), min(y, wa.Bottom-g.h-sc(8)))
 	x = max(wa.Left+sc(8), min(x, wa.Right-g.w-sc(8)))
+	return x, y, g
+}
+
+func positionPopup(recapture bool) {
+	x, y, g := calcPopupPos()
+	if recapture {
+		if popupVisible {
+			pShowWindow.Call(popupHwnd, SW_HIDE)
+		}
+		popupBackdrop = captureBackdrop(x, y, g.w, g.h)
+	}
 	pSetWindowPos.Call(popupHwnd, HWND_TOPMOST, uintptr(x), uintptr(y), uintptr(g.w), uintptr(g.h), SWP_NOACTIVATE)
+	if recapture && popupVisible {
+		pShowWindow.Call(popupHwnd, SW_SHOWNORMAL)
+	}
 }
 
 func togglePopup(i int) {
@@ -206,18 +251,82 @@ func resetPopupCaret() {
 
 func showPopup(st *Stack) {
 	popupStack = st
+	popupCurDir = st.Dir
+	popupDirStack = nil
+	popupRawItems = st.Items
 	popupQuery = ""
 	popupScroll, popupTarget = 0, 0
 	popupHover, popupSelected, popupDown = -1, -1, -1
 	rebuildPopupItems()
+
+	// 在弹窗显示前先抓一帧纯净的背后画面（0 闪烁，~1ms）
+	x, y, g := calcPopupPos()
+	if !popupVisible {
+		popupBackdrop = captureBackdrop(x, y, g.w, g.h)
+	} else {
+		pShowWindow.Call(popupHwnd, SW_HIDE)
+		popupBackdrop = captureBackdrop(x, y, g.w, g.h)
+	}
 	popupVisible = true
 	resetPopupCaret()
-	positionPopup()
+	pSetWindowPos.Call(popupHwnd, HWND_TOPMOST, uintptr(x), uintptr(y), uintptr(g.w), uintptr(g.h), SWP_NOACTIVATE)
 	renderPopup()
 	pShowWindow.Call(popupHwnd, SW_SHOWNORMAL)
 	updatePanel()
 	forceForeground(popupHwnd)
 	requestVisiblePopupThumbs()
+}
+
+// enterSubFolder 在展开面板原地钻入子文件夹，不跳出到系统资源管理器。
+func enterSubFolder(dir string) {
+	popupDirStack = append(popupDirStack, popupCurDir)
+	popupCurDir = dir
+	popupRawItems = listItems(dir)
+	popupQuery = ""
+	popupScroll, popupTarget = 0, 0
+	popupHover, popupSelected, popupDown = -1, -1, -1
+	stopPopupAnim()
+	resetPopupCaret()
+	rebuildPopupItems()
+	positionPopup(true)
+	renderPopup()
+	forceForeground(popupHwnd)
+	requestVisiblePopupThumbs()
+}
+
+// goBackFolder 返回上一级目录。
+func goBackFolder() {
+	if len(popupDirStack) == 0 {
+		return
+	}
+	prev := popupDirStack[len(popupDirStack)-1]
+	popupDirStack = popupDirStack[:len(popupDirStack)-1]
+	popupCurDir = prev
+	if len(popupDirStack) == 0 && popupStack != nil {
+		popupRawItems = popupStack.Items
+	} else {
+		popupRawItems = listItems(prev)
+	}
+	popupQuery = ""
+	popupScroll, popupTarget = 0, 0
+	popupHover, popupSelected, popupDown = -1, -1, -1
+	stopPopupAnim()
+	resetPopupCaret()
+	rebuildPopupItems()
+	positionPopup(true)
+	renderPopup()
+	forceForeground(popupHwnd)
+	requestVisiblePopupThumbs()
+}
+
+// openPopupItem 点击或回车打开面板内的项目：文件夹原地展开，其余直接启动/打开。
+func openPopupItem(path string) {
+	if isDirPath(path) {
+		enterSubFolder(path)
+		return
+	}
+	hidePopup()
+	shellOpen(path, "")
 }
 
 func stopPopupAnim() {
@@ -230,7 +339,7 @@ func stopPopupAnim() {
 func startPopupAnim() {
 	if !popupAnimOn && popupHwnd != 0 {
 		popupAnimOn = true
-		pSetTimer.Call(popupHwnd, timerPopupAnim, 16, 0) // ~60fps 丝滑缓动
+		pSetTimer.Call(popupHwnd, timerPopupAnim, 16, 0)
 	}
 }
 
@@ -243,7 +352,12 @@ func hidePopup() {
 	popupCaretOn = false
 	popupVisible = false
 	popupQuery = ""
+	popupDirStack = nil
+	popupCurDir = ""
+	popupRawItems = nil
 	popupItems = nil
+	popupScales = nil
+	popupBackdrop = nil
 	pShowWindow.Call(popupHwnd, SW_HIDE)
 	lastPopupClose, lastPopupClosed = time.Now(), popupStack
 	panelOpen = -1
@@ -263,15 +377,24 @@ func popupRefresh() {
 	if !popupVisible {
 		return
 	}
-	found := false
-	for _, s := range visible {
-		if s == popupStack {
-			found = true
+	if len(popupDirStack) == 0 {
+		found := false
+		for _, s := range visible {
+			if s == popupStack {
+				found = true
+			}
 		}
-	}
-	if !found || len(popupStack.Items) == 0 {
-		hidePopup()
-		return
+		if !found || len(popupStack.Items) == 0 {
+			hidePopup()
+			return
+		}
+		popupRawItems = popupStack.Items
+	} else {
+		if !exists(popupCurDir) {
+			goBackFolder()
+			return
+		}
+		popupRawItems = listItems(popupCurDir)
 	}
 	rebuildPopupItems()
 	ms := maxScroll()
@@ -281,7 +404,7 @@ func popupRefresh() {
 	if popupScroll > ms {
 		popupScroll = ms
 	}
-	positionPopup()
+	positionPopup(false)
 	renderPopup()
 	requestVisiblePopupThumbs()
 }
@@ -310,6 +433,9 @@ func inRect(r RECT, x, y int32) bool {
 }
 
 func popupHit(x, y int32) int {
+	if len(popupDirStack) > 0 && inRect(popupBackRect, x, y) {
+		return -6
+	}
 	if inRect(popupLinkRect, x, y) {
 		return -2
 	}
@@ -338,6 +464,33 @@ func popupHit(x, y int32) int {
 	return -1
 }
 
+func stepPopupAnim() bool {
+	moving := false
+	// 1. 惯性平滑滚动
+	diff := popupTarget - popupScroll
+	if math.Abs(diff) < 0.7 {
+		popupScroll = popupTarget
+	} else {
+		popupScroll += diff * 0.30
+		moving = true
+	}
+	// 2. 苹果风图标 60fps 平滑悬停放大动画 (1.0 <-> 1.18)
+	for i := range popupScales {
+		target := 1.0
+		if i == popupHover || i == popupSelected {
+			target = 1.18
+		}
+		ds := target - popupScales[i]
+		if math.Abs(ds) < 0.005 {
+			popupScales[i] = target
+		} else {
+			popupScales[i] += ds * 0.32
+			moving = true
+		}
+	}
+	return moving
+}
+
 func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 	switch uint32(msg) {
 	case WM_PAINT:
@@ -353,12 +506,8 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 	case WM_TIMER:
 		if wp == timerPopupAnim {
-			diff := popupTarget - popupScroll
-			if math.Abs(diff) < 0.8 {
-				popupScroll = popupTarget
+			if !stepPopupAnim() {
 				stopPopupAnim()
-			} else {
-				popupScroll += diff * 0.30
 			}
 			renderPopup()
 			return 0
@@ -415,6 +564,9 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 				}
 				renderPopup()
 				requestVisiblePopupThumbs()
+			} else if len(popupDirStack) > 0 {
+				// 搜索框为空时按 Backspace 直接返回上一级文件夹
+				goBackFolder()
 			}
 		case VK_RETURN:
 			idx := popupSelected
@@ -422,9 +574,7 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 				idx = 0
 			}
 			if idx >= 0 && idx < len(popupItems) {
-				p := popupItems[idx].Path
-				hidePopup()
-				shellOpen(p, "")
+				openPopupItem(popupItems[idx].Path)
 			}
 		case VK_RIGHT:
 			if len(popupItems) > 0 {
@@ -434,12 +584,14 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 					popupSelected++
 				}
 				ensureSelectedVisible()
+				startPopupAnim()
 				renderPopup()
 			}
 		case VK_LEFT:
 			if popupSelected > 0 {
 				popupSelected--
 				ensureSelectedVisible()
+				startPopupAnim()
 				renderPopup()
 			}
 		case VK_DOWN:
@@ -450,12 +602,14 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 					popupSelected = min(popupSelected+int(g.cols), len(popupItems)-1)
 				}
 				ensureSelectedVisible()
+				startPopupAnim()
 				renderPopup()
 			}
 		case VK_UP:
 			if popupSelected >= 0 {
 				popupSelected = max(popupSelected-int(g.cols), 0)
 				ensureSelectedVisible()
+				startPopupAnim()
 				renderPopup()
 			}
 		}
@@ -479,6 +633,7 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		if h := popupHit(x, y); h != popupHover {
 			popupHover = h
+			startPopupAnim()
 			renderPopup()
 		}
 		return 0
@@ -486,16 +641,18 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		popupTracking = false
 		if popupHover != -1 {
 			popupHover = -1
+			startPopupAnim()
 			renderPopup()
 		}
 		return 0
 	case WM_LBUTTONDOWN:
 		x, y := lparamXY(lp)
 		forceForeground(hwnd)
-		if h := popupHit(x, y); h >= 0 {
+		h := popupHit(x, y)
+		if h >= 0 {
 			popupDown, popupDownX, popupDownY = h, x, y
 			pSetCapture.Call(hwnd)
-		} else if popupHit(x, y) == -5 {
+		} else if h == -5 {
 			resetPopupCaret()
 			renderPopup()
 		}
@@ -508,12 +665,15 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 			popupDown = -1
 			pReleaseCapture.Call()
 			if h == d && d < len(popupItems) {
-				p := popupItems[d].Path
-				hidePopup()
-				shellOpen(p, "")
+				openPopupItem(popupItems[d].Path)
 			}
+		} else if h == -6 {
+			goBackFolder()
 		} else if h == -2 {
-			dir := popupStack.Dir
+			dir := popupCurDir
+			if dir == "" && popupStack != nil {
+				dir = popupStack.Dir
+			}
 			hidePopup()
 			shellOpen(dir, "")
 		} else if h == -3 {
@@ -536,7 +696,6 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 			renderPopup()
 			requestVisiblePopupThumbs()
 		} else if h == -5 {
-			// 点击搜索框立即聚焦并常亮光标
 			resetPopupCaret()
 			renderPopup()
 		}
@@ -562,6 +721,7 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case WM_DESTROY:
 		popupSurf.release()
+		popupBackdrop = nil
 	}
 	return defProc(hwnd, msg, wp, lp)
 }
@@ -581,16 +741,28 @@ func itemMenu(path string) {
 	if pinned {
 		pinText = "从叠放栏快捷区移除"
 	}
-	cmd := trackMenu(popupHwnd, []menuItem{
-		{ID: 1, Text: "打开"},
-		{ID: 5, Text: pinText},
-		{ID: 2, Text: "在资源管理器中显示"},
-		{},
-		{ID: 3, Text: "放回桌面（保持不收纳）"},
-		{ID: 4, Text: "删除（移到回收站）"},
-	})
-	switch cmd {
+	isDir := isDirPath(path)
+	openText := "打开"
+	if isDir {
+		openText = "在面板中进入文件夹"
+	}
+	items := []menuItem{
+		{ID: 1, Text: openText},
+	}
+	if isDir {
+		items = append(items, menuItem{ID: 6, Text: "在系统资源管理器中打开"})
+	}
+	items = append(items,
+		menuItem{ID: 5, Text: pinText},
+		menuItem{ID: 2, Text: "在资源管理器中定位"},
+		menuItem{},
+		menuItem{ID: 3, Text: "放回桌面（保持不收纳）"},
+		menuItem{ID: 4, Text: "删除（移到回收站）"},
+	)
+	switch trackMenu(popupHwnd, items) {
 	case 1:
+		openPopupItem(path)
+	case 6:
 		hidePopup()
 		shellOpen(path, "")
 	case 5:
@@ -618,33 +790,48 @@ func renderPopup() {
 	}
 	g := geometry()
 	w, h := g.w, g.h
-	// 苹果 Liquid Glass 大圆角清透玻璃（无脏灰虚化）
 	isDark := cfg.Theme == "frosted"
-	cv := popupSurf.prepare(w, h, float64(sc(26)), min(cfg.GlassOpacity+8, 100), isDark, false)
+	cv := popupSurf.prepare(w, h, float64(sc(26)), min(cfg.GlassOpacity+8, 100), cfg.GlassBlur, isDark, false, popupBackdrop)
 	if cv == nil {
 		return
 	}
 
-	// ---------- 标题栏：分类名 + 计数 + 搜索胶囊 + 排序 + 打开文件夹 ----------
+	// ---------- 标题栏：[‹ 返回] + 标题 + 计数 + 搜索框(带光标) + 排序 + 打开文件夹 ----------
 	tx := g.pad + sc(4)
-	tw := textWidth(popupStack.Name, fontTitle)
-	cv.drawText(popupStack.Name, tx, 0, tx+tw+sc(4), g.header, fontTitle, colTextWhite, 150, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	popupBackRect = RECT{}
+	if len(popupDirStack) > 0 {
+		backLabel := "‹ 返回"
+		bw := textWidth(backLabel, fontSmall) + sc(16)
+		popupBackRect = RECT{tx, g.header/2 - sc(12), tx + bw, g.header/2 + sc(12)}
+		bbg := argb(34, 255, 255, 255)
+		if popupHover == -6 {
+			bbg = argb(62, 255, 255, 255)
+		}
+		cv.fillRound(float64(popupBackRect.Left), float64(popupBackRect.Top), float64(popupBackRect.Right), float64(popupBackRect.Bottom), float64(sc(8)), bbg)
+		cv.strokeRound(float64(popupBackRect.Left)+0.5, float64(popupBackRect.Top)+0.5, float64(popupBackRect.Right)-0.5, float64(popupBackRect.Bottom)-0.5, float64(sc(8)), 1.0, colGlassHair)
+		cv.drawText(backLabel, popupBackRect.Left, popupBackRect.Top, popupBackRect.Right, popupBackRect.Bottom, fontSmall, colTextWhite, 130, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+		tx = popupBackRect.Right + sc(8)
+	}
 
-	countStr := fmt.Sprintf("%d 项", len(popupStack.Items))
+	title := popupTitleText()
+	maxTW := sc(120)
+	tw := min(textWidth(title, fontTitle), maxTW)
+	cv.drawText(title, tx, 0, tx+tw+sc(4), g.header, fontTitle, colTextWhite, 160, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+
+	countStr := fmt.Sprintf("%d 项", len(popupRawItems))
 	if popupQuery != "" {
-		countStr = fmt.Sprintf("%d / %d", len(popupItems), len(popupStack.Items))
+		countStr = fmt.Sprintf("%d / %d", len(popupItems), len(popupRawItems))
 	}
 	cw := textWidth(countStr, fontSmall)
-	cv.drawText(countStr, tx+tw+sc(8), sc(2), tx+tw+sc(12)+cw, g.header, fontSmall, colTextSub, 130, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText(countStr, tx+tw+sc(8), sc(2), tx+tw+sc(12)+cw, g.header, fontSmall, colTextSub, 135, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
 
-	// 右侧按钮：打开文件夹 + 排序切换
 	link := "打开文件夹 ›"
 	lw := textWidth(link, fontName)
 	popupLinkRect = RECT{w - g.pad - lw - sc(12), g.header/2 - sc(13), w - g.pad + sc(2), g.header/2 + sc(13)}
 	if popupHover == -2 {
 		cv.fillRound(float64(popupLinkRect.Left), float64(popupLinkRect.Top), float64(popupLinkRect.Right), float64(popupLinkRect.Bottom), float64(sc(7)), colGlassHover)
 	}
-	cv.drawText(link, popupLinkRect.Left, popupLinkRect.Top, popupLinkRect.Right, popupLinkRect.Bottom, fontName, colTextWhite, 130, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText(link, popupLinkRect.Left, popupLinkRect.Top, popupLinkRect.Right, popupLinkRect.Bottom, fontName, colTextWhite, 135, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 
 	sortLabel := "按时间 ↕"
 	if cfg.SortMode == "name" {
@@ -652,33 +839,32 @@ func renderPopup() {
 	}
 	sw := textWidth(sortLabel, fontSmall) + sc(16)
 	popupSortRect = RECT{popupLinkRect.Left - sw - sc(6), g.header/2 - sc(12), popupLinkRect.Left - sc(6), g.header/2 + sc(12)}
-	sortBg := argb(24, 255, 255, 255)
+	sortBg := argb(26, 255, 255, 255)
 	if popupHover == -3 {
 		sortBg = colGlassHover
 	}
 	cv.fillRound(float64(popupSortRect.Left), float64(popupSortRect.Top), float64(popupSortRect.Right), float64(popupSortRect.Bottom), float64(sc(7)), sortBg)
 	cv.strokeRound(float64(popupSortRect.Left)+0.5, float64(popupSortRect.Top)+0.5, float64(popupSortRect.Right)-0.5, float64(popupSortRect.Bottom)-0.5, float64(sc(7)), 1.0, colGlassHair)
-	cv.drawText(sortLabel, popupSortRect.Left, popupSortRect.Top, popupSortRect.Right, popupSortRect.Bottom, fontSmall, colTextWhite, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText(sortLabel, popupSortRect.Left, popupSortRect.Top, popupSortRect.Right, popupSortRect.Bottom, fontSmall, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 
-	// 中间搜索胶囊（带小放大镜 + 闪烁竖线输入光标）
-	sbLeft := tx + tw + sc(18) + cw
-	sbRight := popupSortRect.Left - sc(10)
+	// 搜索框
+	sbLeft := tx + tw + sc(16) + cw
+	sbRight := popupSortRect.Left - sc(8)
 	popupSearchRect = RECT{}
 	popupClearRect = RECT{}
-	if sbRight-sbLeft >= sc(110) {
+	if sbRight-sbLeft >= sc(90) {
 		sbTop, sbBot := g.header/2-sc(13), g.header/2+sc(13)
 		popupSearchRect = RECT{sbLeft, sbTop, sbRight, sbBot}
-		boxBg := argb(34, 255, 255, 255)
-		boxBorder := argb(82, 255, 255, 255)
+		boxBg := argb(36, 255, 255, 255)
+		boxBorder := argb(86, 255, 255, 255)
 		if popupQuery != "" || popupHover == -5 {
-			boxBg = argb(52, 255, 255, 255)
-			boxBorder = argb(145, 255, 255, 255)
+			boxBg = argb(54, 255, 255, 255)
+			boxBorder = argb(150, 255, 255, 255)
 		}
 		cv.fillRound(float64(sbLeft), float64(sbTop), float64(sbRight), float64(sbBot), float64(sc(10)), boxBg)
 		cv.strokeRound(float64(sbLeft)+0.5, float64(sbTop)+0.5, float64(sbRight)-0.5, float64(sbBot)-0.5, float64(sc(10)), 1.0, boxBorder)
 
-		// 左侧小放大镜
-		cv.drawSearchIcon(float64(sbLeft+sc(13)), float64((sbTop+sbBot)/2-sc(1)), float64(sc(4)), argb(215, 255, 255, 255))
+		cv.drawSearchIcon(float64(sbLeft+sc(13)), float64((sbTop+sbBot)/2-sc(1)), float64(sc(4)), argb(225, 255, 255, 255))
 		textL := sbLeft + sc(25)
 		textR := sbRight - sc(8)
 		if popupQuery != "" {
@@ -687,29 +873,31 @@ func renderPopup() {
 			if popupHover == -4 {
 				cv.fillRound(float64(popupClearRect.Left+sc(2)), float64(sbTop+sc(2)), float64(sbRight-sc(2)), float64(sbBot-sc(2)), float64(sc(6)), colGlassHover)
 			}
-			cv.drawText("×", popupClearRect.Left, sbTop, sbRight, sbBot, fontLabel, colTextWhite, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
-			cv.drawText(popupQuery, textL, sbTop, textR, sbBot, fontName, colTextWhite, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
-			// 紧跟文字末尾的闪烁光标
+			cv.drawText("×", popupClearRect.Left, sbTop, sbRight, sbBot, fontLabel, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+			cv.drawText(popupQuery, textL, sbTop, textR, sbBot, fontName, colTextWhite, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
 			if popupCaretOn {
 				cx := min(textL+textWidth(popupQuery, fontName)+sc(1), textR-sc(2))
-				cv.fillRect(cx, sbTop+sc(5), cx+max(sc(1), 2), sbBot-sc(5), argb(245, 255, 255, 255))
+				cv.fillRect(cx, sbTop+sc(5), cx+max(sc(1), 2), sbBot-sc(5), argb(248, 255, 255, 255))
 			}
 		} else {
-			// 空输入时：光标在最左侧闪烁，后面紧跟浅色提示词
 			if popupCaretOn {
-				cv.fillRect(textL, sbTop+sc(5), textL+max(sc(1), 2), sbBot-sc(5), argb(235, 255, 255, 255))
+				cv.fillRect(textL, sbTop+sc(5), textL+max(sc(1), 2), sbBot-sc(5), argb(240, 255, 255, 255))
 			}
-			cv.drawText("输入筛选（支持拼音首字母）", textL+sc(5), sbTop, textR, sbBot, fontSmall, argb(195, 242, 246, 255), 115, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+			cv.drawText("输入筛选（支持拼音首字母）", textL+sc(5), sbTop, textR, sbBot, fontSmall, argb(205, 242, 246, 255), 120, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
 		}
 	}
 	cv.fillRect(g.pad, g.header-1, w-g.pad, g.header, colGlassHair)
 
-	// ---------- 文件网格 ----------
+	// ---------- 文件网格（苹果风悬停平滑放大） ----------
 	cv.setClip(0, g.header, w, g.header+g.visRows*g.cellH)
 	if len(popupItems) == 0 {
-		cv.drawText("没有找到匹配「"+popupQuery+"」的项目（按 Esc 清除）", g.pad, g.header, w-g.pad, h-g.pad, fontName, colTextSub, 130, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+		msg := "此文件夹为空"
+		if popupQuery != "" {
+			msg = "没有找到匹配「" + popupQuery + "」的项目（按 Esc 清除）"
+		}
+		cv.drawText(msg, g.pad, g.header, w-g.pad, h-g.pad, fontName, colTextSub, 140, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 	} else {
-		T := sc(62)
+		baseT := sc(60)
 		scrollI := int32(popupScroll + 0.5)
 		for i, it := range popupItems {
 			row, col := int32(i)/g.cols, int32(i)%g.cols
@@ -718,41 +906,43 @@ func renderPopup() {
 			if y+g.cellH < g.header || y > h {
 				continue
 			}
-			isHover := i == popupHover
-			isSel := i == popupSelected
-			lift := int32(0)
-			if isHover || isSel {
+			scVal := 1.0
+			if i < len(popupScales) {
+				scVal = popupScales[i]
+			}
+			if i == popupHover || i == popupSelected {
 				bg := colGlassHover
-				if isSel {
+				if i == popupSelected {
 					bg = colGlassSel
 				}
-				cv.fillRound(float64(x+sc(4)), float64(y+sc(4)), float64(x+g.cellW-sc(4)), float64(y+g.cellH-sc(2)), float64(sc(12)), bg)
-				cv.strokeRound(float64(x+sc(4))+0.5, float64(y+sc(4))+0.5, float64(x+g.cellW-sc(4))-0.5, float64(y+g.cellH-sc(2))-0.5, float64(sc(12)), 1.0, colGlassBorder)
-				lift = -sc(2)
+				cv.fillRound(float64(x+sc(4)), float64(y+sc(4)), float64(x+g.cellW-sc(4)), float64(y+g.cellH-sc(2)), float64(sc(13)), bg)
+				cv.strokeRound(float64(x+sc(4))+0.5, float64(y+sc(4))+0.5, float64(x+g.cellW-sc(4))-0.5, float64(y+g.cellH-sc(2))-0.5, float64(sc(13)), 1.0, colGlassBorder)
 			}
+			// 按动画缩放系数动态放大图标并轻微上浮，模拟苹果 iOS/macOS 交互手感
+			T := int32(float64(baseT)*scVal + 0.5)
+			lift := int32((scVal-1.0)*float64(sc(14)) + 0.5)
 			ix := x + (g.cellW-T)/2
-			iy := y + sc(11) + lift
-			if t := getThumbCached(it, T); t != nil {
+			iy := y + sc(12) + (baseT-T)/2 - lift
+			if t := getThumbCached(it, sc(62)); t != nil {
 				if t.opaque {
 					dx, dy, dw, dh := thumbRect(t, ix, iy, T)
-					cv.drawSoftShadow(float64(dx), float64(dy+sc(2)), float64(dx+dw), float64(dy+dh+sc(2)), float64(sc(7)), float64(sc(5)), 48)
+					shA := byte(min(48+int((scVal-1.0)*180), 92))
+					cv.drawSoftShadow(float64(dx), float64(dy+sc(2)), float64(dx+dw), float64(dy+dh+sc(2)), float64(sc(7)), float64(sc(5)), shA)
 					cv.drawThumb(t, ix, iy, T, float64(sc(7)))
-					cv.strokeRound(float64(dx)+0.5, float64(dy)+0.5, float64(dx+dw)-0.5, float64(dy+dh)-0.5, float64(sc(7)), 1.0, argb(120, 255, 255, 255))
+					cv.strokeRound(float64(dx)+0.5, float64(dy)+0.5, float64(dx+dw)-0.5, float64(dy+dh)-0.5, float64(sc(7)), 1.0, argb(125, 255, 255, 255))
 				} else {
 					cv.drawThumb(t, ix, iy, T, 0)
 				}
 			} else {
-				// 异步加载中的轻盈磨砂玻璃占位卡（几十毫秒即平滑替换成真图标）
 				cv.fillRound(float64(ix+sc(7)), float64(iy+sc(7)), float64(ix+T-sc(7)), float64(iy+T-sc(7)), float64(sc(10)), argb(36, 255, 255, 255))
 				cv.strokeRound(float64(ix+sc(7))+0.5, float64(iy+sc(7))+0.5, float64(ix+T-sc(7))-0.5, float64(iy+T-sc(7))-0.5, float64(sc(10)), 1.0, colGlassHair)
 			}
-			cv.drawText(it.Name, x+sc(6), y+sc(11)+T+sc(5), x+g.cellW-sc(6), y+g.cellH-sc(4), fontName, colTextWhite, 155,
+			cv.drawText(it.Name, x+sc(6), y+sc(12)+baseT+sc(5), x+g.cellW-sc(6), y+g.cellH-sc(4), fontName, colTextWhite, 165,
 				DT_CENTER|DT_WORDBREAK|DT_EDITCONTROL|DT_END_ELLIPSIS)
 		}
 	}
 	cv.resetClip()
 
-	// 半透明圆角滚动条
 	if g.rows > g.visRows {
 		total, view := float64(g.rows*g.cellH), float64(g.visRows*g.cellH)
 		track := view - float64(sc(20))

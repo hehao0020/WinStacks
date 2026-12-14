@@ -1,7 +1,7 @@
 package main
 
 // 毛玻璃风格「收纳设置」窗口：自由勾选应用/文件夹/文件类型，
-// 无级透明度滑块实时预览、横竖排布、自动贴边收起与全局快捷键开关。
+// 双无级滑块（玻璃浓度 0~100% + 毛玻璃模糊度 0~100%）实时预览，亮白背景下自动增强文字可读性。
 
 import (
 	"fmt"
@@ -18,21 +18,23 @@ var (
 	settingsHwnd     uintptr
 	settingsCls      *uint16
 	settingsSurf     GlassSurface
+	settingsBackdrop *BackdropSample // 打开前抓一帧 1/4 降采样背景，关窗即释放
 	settingsVisible  bool
 	settingsHover    string
 	settingsTracking bool
 	settingsZones    []hitZone
-	sliderRect       RECT
-	sliderDragging   bool
+	opacitySliderR   RECT
+	blurSliderR      RECT
+	activeSlider     string // "" / "opacity" / "blur"
 )
 
 var (
 	colBlueOn      = argb(235, 52, 148, 255)
 	colBlueOnHover = argb(248, 76, 164, 255)
-	colCardIdle    = argb(24, 255, 255, 255)
-	colCardChecked = argb(46, 255, 255, 255)
-	colCardHover   = argb(58, 255, 255, 255)
-	colTrackOff    = argb(56, 255, 255, 255)
+	colCardIdle    = argb(30, 255, 255, 255)
+	colCardChecked = argb(52, 255, 255, 255)
+	colCardHover   = argb(64, 255, 255, 255)
+	colTrackOff    = argb(62, 255, 255, 255)
 )
 
 func createSettings() {
@@ -49,7 +51,6 @@ func applySettingsTheme() {
 	if settingsHwnd == 0 {
 		return
 	}
-	// 关闭发灰虚化，改用苹果大圆角清透液态玻璃
 	applyBackdrop(settingsHwnd, accentDisabled, 0, false)
 	if settingsVisible {
 		renderSettings()
@@ -57,11 +58,11 @@ func applySettingsTheme() {
 }
 
 func settingsSize() (int32, int32) {
-	w := sc(508)
+	w := sc(512)
 	nTypes := len(cfg.Categories) + 1
 	rows := (nTypes + 1) / 2
-	// 顶栏(52) + 应用文件夹(96) + 文件类型(24+rows*46+8) + 外观排布滑块开关(24+40+40+38+40+54+10) + 底栏(56)
-	h := sc(52) + sc(96) + sc(24) + int32(rows)*sc(46) + sc(8) + sc(246) + sc(56)
+	// 顶栏(50) + 应用文件夹(92) + 文件类型(22+rows*44+6) + 排布外观双滑块延迟开关(22+36+36+34+34+36+52+8) + 底栏(54)
+	h := sc(50) + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(258) + sc(54)
 	return w, h
 }
 
@@ -70,16 +71,21 @@ func showSettings() {
 	if settingsHwnd == 0 {
 		createSettings()
 	}
-	applySettingsTheme()
 	w, h := settingsSize()
 	var wa RECT
 	pSystemParametersInfoW.Call(SPI_GETWORKAREA, 0, uintptr(unsafe.Pointer(&wa)), 0)
 	x := wa.Left + (wa.Right-wa.Left-w)/2
 	y := wa.Top + (wa.Bottom-wa.Top-h)/2
+
+	if settingsVisible {
+		pShowWindow.Call(settingsHwnd, SW_HIDE)
+	}
+	// 显示前抓取背后画面，自动模糊并针对纯白窗口增强文字护眼对比度
+	settingsBackdrop = captureBackdrop(x, y, w, h)
 	pSetWindowPos.Call(settingsHwnd, HWND_TOPMOST, uintptr(x), uintptr(y), uintptr(w), uintptr(h), SWP_NOACTIVATE)
 	settingsVisible = true
 	settingsHover = ""
-	sliderDragging = false
+	activeSlider = ""
 	renderSettings()
 	pShowWindow.Call(settingsHwnd, SW_SHOWNORMAL)
 	forceForeground(settingsHwnd)
@@ -89,10 +95,11 @@ func hideSettings() {
 	if !settingsVisible {
 		return
 	}
-	sliderDragging = false
+	activeSlider = ""
 	settingsVisible = false
 	pShowWindow.Call(settingsHwnd, SW_HIDE)
 	settingsSurf.release()
+	settingsBackdrop = nil
 	saveConfig()
 	refreshAll()
 	releaseTextSurf()
@@ -109,18 +116,26 @@ func settingsHit(x, y int32) string {
 	return ""
 }
 
-func updateSliderFromX(x int32) {
-	w := sliderRect.Right - sliderRect.Left
+func updateSliderValue(kind string, x int32) {
+	r := opacitySliderR
+	if kind == "blur" {
+		r = blurSliderR
+	}
+	w := r.Right - r.Left
 	if w <= 0 {
 		return
 	}
-	v := int((x-sliderRect.Left)*100/w + 0)
+	v := int((x - r.Left) * 100 / w)
 	if v < 0 {
 		v = 0
 	} else if v > 100 {
 		v = 100
 	}
-	setGlassOpacity(v)
+	if kind == "blur" {
+		setGlassBlur(v)
+	} else {
+		setGlassOpacity(v)
+	}
 }
 
 func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
@@ -139,8 +154,8 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case WM_MOUSEMOVE:
 		x, y := lparamXY(lp)
-		if sliderDragging {
-			updateSliderFromX(x)
+		if activeSlider != "" {
+			updateSliderValue(activeSlider, x)
 			return 0
 		}
 		if !settingsTracking {
@@ -156,44 +171,58 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case WM_MOUSELEAVE:
 		settingsTracking = false
-		if !sliderDragging && settingsHover != "" {
+		if activeSlider == "" && settingsHover != "" {
 			settingsHover = ""
 			renderSettings()
 		}
 		return 0
 	case WM_LBUTTONDOWN:
 		x, y := lparamXY(lp)
-		if settingsHit(x, y) == "slider:opacity" {
-			sliderDragging = true
+		hit := settingsHit(x, y)
+		if hit == "slider:opacity" {
+			activeSlider = "opacity"
 			pSetCapture.Call(hwnd)
-			updateSliderFromX(x)
+			updateSliderValue("opacity", x)
 			return 0
 		}
-		if y < sc(50) && settingsHit(x, y) == "" {
+		if hit == "slider:blur" {
+			activeSlider = "blur"
+			pSetCapture.Call(hwnd)
+			updateSliderValue("blur", x)
+			return 0
+		}
+		if y < sc(48) && hit == "" {
 			pSendMessageW.Call(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)
+			// 拖到新位置后重采背后背景，保持真毛玻璃贴合
+			r := windowRect(hwnd)
+			pShowWindow.Call(hwnd, SW_HIDE)
+			settingsBackdrop = captureBackdrop(r.Left, r.Top, r.Right-r.Left, r.Bottom-r.Top)
+			renderSettings()
+			pShowWindow.Call(hwnd, SW_SHOWNORMAL)
 			return 0
 		}
 		return 0
 	case WM_LBUTTONUP:
-		if sliderDragging {
-			sliderDragging = false
+		if activeSlider != "" {
+			activeSlider = ""
 			pReleaseCapture.Call()
 			saveConfig()
 			return 0
 		}
 		x, y := lparamXY(lp)
-		if id := settingsHit(x, y); id != "" && id != "slider:opacity" {
+		if id := settingsHit(x, y); id != "" && !strings.HasPrefix(id, "slider:") {
 			handleSettingsClick(id)
 		}
 		return 0
 	case WM_CAPTURECHANGED:
-		if sliderDragging {
-			sliderDragging = false
+		if activeSlider != "" {
+			activeSlider = ""
 			saveConfig()
 		}
 		return 0
 	case WM_DESTROY:
 		settingsSurf.release()
+		settingsBackdrop = nil
 	}
 	return defProc(hwnd, msg, wp, lp)
 }
@@ -290,12 +319,17 @@ func renderSettings() {
 	}
 	w, h := settingsSize()
 	isDark := cfg.Theme == "frosted"
-	cv := settingsSurf.prepare(w, h, float64(sc(22)), min(cfg.GlassOpacity+18, 100), isDark, false)
+	// 设置窗保底柔和浓度与用户自调模糊度，在任何亮白/杂乱窗口上方字迹都清清楚楚
+	effBlur := cfg.GlassBlur
+	if effBlur == 0 && settingsBackdrop != nil && settingsBackdrop.avgLum > 140 {
+		effBlur = 18 // 仅在纯白窗口上方轻柔去噪保护字迹清晰
+	}
+	cv := settingsSurf.prepare(w, h, float64(sc(22)), min(cfg.GlassOpacity+22, 100), effBlur, isDark, false, settingsBackdrop)
 	if cv == nil {
 		return
 	}
 
-	zones := make([]hitZone, 0, 32)
+	zones := make([]hitZone, 0, 34)
 	addZone := func(id string, l, t, r, b int32) {
 		zones = append(zones, hitZone{id: id, rect: RECT{l, t, r, b}})
 	}
@@ -303,33 +337,33 @@ func renderSettings() {
 	pad := sc(20)
 
 	// ---------- 1. 顶部标题栏 ----------
-	cv.drawText("收纳设置", pad, sc(11), pad+sc(120), sc(37), fontTitle, colTextWhite, 150, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-	cv.drawText("自定义收纳规则、无级透明度与交互习惯", pad+sc(84), sc(13), w-sc(56), sc(37), fontSmall, colTextSub, 130, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText("收纳设置", pad, sc(10), pad+sc(120), sc(36), fontTitle, colTextWhite, 165, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText("自由定制收纳规则、毛玻璃模糊度与交互习惯", pad+sc(84), sc(12), w-sc(56), sc(36), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
 
-	closeR := RECT{w - sc(42), sc(11), w - sc(14), sc(39)}
+	closeR := RECT{w - sc(42), sc(10), w - sc(14), sc(38)}
 	addZone("close", closeR.Left, closeR.Top, closeR.Right, closeR.Bottom)
 	if settingsHover == "close" {
 		cv.fillRound(float64(closeR.Left), float64(closeR.Top), float64(closeR.Right), float64(closeR.Bottom), float64(sc(8)), colGlassHover)
 	}
-	cv.drawText("×", closeR.Left, closeR.Top-sc(1), closeR.Right, closeR.Bottom, fontTitle, colTextWhite, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
-	cv.fillRect(pad, sc(49), w-pad, sc(50), colGlassHair)
+	cv.drawText("×", closeR.Left, closeR.Top-sc(1), closeR.Right, closeR.Bottom, fontTitle, colTextWhite, 130, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+	cv.fillRect(pad, sc(47), w-pad, sc(48), colGlassHair)
 
-	y := sc(58)
+	y := sc(55)
 
-	// ---------- 2. 分区一：应用与文件夹 ----------
-	cv.drawText("应用与文件夹（可选）", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 135, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-	y += sc(24)
+	// ---------- 2. 应用与文件夹 ----------
+	cv.drawText("应用与文件夹（可选）", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	y += sc(22)
 
 	gap := sc(12)
 	cardW := (w - pad*2 - gap) / 2
-	cardH := sc(56)
+	cardH := sc(54)
 	drawToggleCard(cv, addZone, "toggle:apps", pad, y, cardW, cardH, "应用与快捷方式", "含公用桌面全部软件图标", cfg.OrganizeApps)
 	drawToggleCard(cv, addZone, "toggle:folders", pad+cardW+gap, y, cardW, cardH, "桌面文件夹", "收纳普通文件夹(保护收纳目录)", cfg.OrganizeFolders)
-	y += cardH + sc(14)
+	y += cardH + sc(12)
 
-	// ---------- 3. 分区二：文件类型 ----------
-	cv.drawText("文件类型（点击勾选或取消）", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 135, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-	y += sc(24)
+	// ---------- 3. 文件类型 ----------
+	cv.drawText("文件类型（点击勾选或取消）", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	y += sc(22)
 
 	type checkItem struct {
 		id, title, sub string
@@ -352,7 +386,7 @@ func renderSettings() {
 		checked: cfg.OrganizeOther,
 	})
 
-	rowH := sc(40)
+	rowH := sc(38)
 	rowGap := sc(6)
 	for i, it := range items {
 		col := int32(i % 2)
@@ -362,63 +396,46 @@ func renderSettings() {
 		drawCheckCard(cv, addZone, it.id, cx, cy, cardW, rowH, it.title, it.sub, it.checked)
 	}
 	rows := int32((len(items) + 1) / 2)
-	y += rows*(rowH+rowGap) + sc(8)
+	y += rows*(rowH+rowGap) + sc(6)
 
-	// ---------- 4. 分区三：外观、无级透明度与交互 ----------
-	cv.drawText("排布、毛玻璃透明度与交互", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 135, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-	y += sc(24)
+	// ---------- 4. 排布、毛玻璃双滑块与交互 ----------
+	cv.drawText("排布、毛玻璃质感与交互", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	y += sc(22)
 
 	segX := pad + sc(48)
 	segGap := sc(8)
 
-	// 排布方向
-	cv.drawText("排布", pad, y, pad+sc(44), y+sc(30), fontName, colTextSub, 130, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	// 排布
+	cv.drawText("排布", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
 	layW := (w - pad - segX - segGap) / 2
-	drawPill(cv, addZone, "layout:vertical", segX, y, layW, sc(30), "竖排（侧边栏）", !isHorizontal())
-	drawPill(cv, addZone, "layout:horizontal", segX+layW+segGap, y, layW, sc(30), "横排（Dock 样式）", isHorizontal())
-	y += sc(38)
+	drawPill(cv, addZone, "layout:vertical", segX, y, layW, sc(28), "竖排（侧边栏）", !isHorizontal())
+	drawPill(cv, addZone, "layout:horizontal", segX+layW+segGap, y, layW, sc(28), "横排（Dock 样式）", isHorizontal())
+	y += sc(36)
 
-	// 外观风格
-	cv.drawText("外观", pad, y, pad+sc(44), y+sc(30), fontName, colTextSub, 130, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	// 外观
+	cv.drawText("外观", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
 	themes := []struct{ id, label string }{
-		{"theme:glass", "液态玻璃"},
+		{"theme:glass", "液态毛玻璃"},
 		{"theme:clear", "纯透明无框"},
-		{"theme:frosted", "深色玻璃"},
+		{"theme:frosted", "深色磨砂"},
 	}
 	segW := (w - pad - segX - segGap*2) / 3
 	for i, th := range themes {
 		x0 := segX + int32(i)*(segW+segGap)
-		drawPill(cv, addZone, th.id, x0, y, segW, sc(30), th.label, "theme:"+cfg.Theme == th.id)
+		drawPill(cv, addZone, th.id, x0, y, segW, sc(28), th.label, "theme:"+cfg.Theme == th.id)
 	}
-	y += sc(38)
-
-	// 无级透明度滑块 (0% ~ 100%)
-	cv.drawText("浓度", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 130, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-	valW := sc(40)
-	trL := segX + sc(6)
-	trR := w - pad - valW - sc(8)
-	trCY := y + sc(14)
-	sliderRect = RECT{trL, y, trR, y + sc(28)}
-	addZone("slider:opacity", trL-sc(8), y, trR+sc(8), y+sc(28))
-
-	// 滑轨底色 + 蓝光填充 + 立体圆球滑块
-	trH := float64(sc(5))
-	cv.fillRound(float64(trL), float64(trCY)-trH*0.5, float64(trR), float64(trCY)+trH*0.5, trH*0.5, argb(62, 255, 255, 255))
-	knobX := float64(trL) + float64(trR-trL)*float64(cfg.GlassOpacity)/100.0
-	if knobX > float64(trL)+2 {
-		cv.fillRound(float64(trL), float64(trCY)-trH*0.5, knobX, float64(trCY)+trH*0.5, trH*0.5, colBlueOn)
-	}
-	knobR := float64(sc(8))
-	if settingsHover == "slider:opacity" || sliderDragging {
-		knobR = float64(sc(9))
-	}
-	cv.drawSoftShadow(knobX-knobR, float64(trCY)-knobR+1, knobX+knobR, float64(trCY)+knobR+1, knobR, float64(sc(4)), 75)
-	cv.fillCircle(knobX, float64(trCY), knobR, argb(252, 255, 255, 255))
-	cv.drawText(fmt.Sprintf("%d%%", cfg.GlassOpacity), w-pad-valW, y, w-pad, y+sc(28), fontName, colTextWhite, 130, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 	y += sc(36)
 
-	// 停留延迟
-	cv.drawText("延迟", pad, y, pad+sc(44), y+sc(30), fontName, colTextSub, 130, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	// 滑块 1：毛玻璃模糊度 (0% ~ 100%)
+	blurSliderR = drawSliderRow(cv, addZone, "slider:blur", "模糊", pad, segX, w-pad, y, cfg.GlassBlur, activeSlider == "blur")
+	y += sc(34)
+
+	// 滑块 2：玻璃浓度/透明度 (0% ~ 100%)
+	opacitySliderR = drawSliderRow(cv, addZone, "slider:opacity", "浓度", pad, segX, w-pad, y, cfg.GlassOpacity, activeSlider == "opacity")
+	y += sc(34)
+
+	// 延迟
+	cv.drawText("延迟", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
 	delays := []struct {
 		sec   int
 		id    string
@@ -432,22 +449,21 @@ func renderSettings() {
 	dW := (w - pad - segX - segGap*3) / 4
 	for i, dl := range delays {
 		x0 := segX + int32(i)*(dW+segGap)
-		drawPill(cv, addZone, dl.id, x0, y, dW, sc(30), dl.label, cfg.DelaySeconds == dl.sec)
+		drawPill(cv, addZone, dl.id, x0, y, dW, sc(28), dl.label, cfg.DelaySeconds == dl.sec)
 	}
-	y += sc(38)
+	y += sc(36)
 
-	// 两个实用交互开关：自动贴边收起 & 全局快捷键呼出
+	// 两个实用交互开关
 	hkSub := "按 " + activeHotkeyLabel + " 随时浮出叠放栏"
-	drawToggleCard(cv, addZone, "toggle:autohide", pad, y, cardW, sc(52), "自动贴边收起", "平时收为细光条，滑过浮出", cfg.AutoHide)
-	drawToggleCard(cv, addZone, "toggle:hotkey", pad+cardW+gap, y, cardW, sc(52), "快捷键全局呼出", hkSub, cfg.Hotkey)
+	drawToggleCard(cv, addZone, "toggle:autohide", pad, y, cardW, sc(50), "自动贴边收起", "平时收为细光条，滑过浮出", cfg.AutoHide)
+	drawToggleCard(cv, addZone, "toggle:hotkey", pad+cardW+gap, y, cardW, sc(50), "快捷键全局呼出", hkSub, cfg.Hotkey)
 
 	// ---------- 5. 底部操作栏 ----------
-	footY := h - sc(54)
+	footY := h - sc(52)
 	cv.fillRect(pad, footY, w-pad, footY+1, colGlassHair)
 
-	btnY := footY + sc(10)
+	btnY := footY + sc(9)
 	btnH := sc(34)
-
 	drawGhostBtn(cv, addZone, "btn:json", pad, btnY, sc(112), btnH, "高级规则(JSON)")
 	releaseLabel := "放回未启用项"
 	if hasDisabledItems() {
@@ -470,6 +486,32 @@ func renderSettings() {
 	cv.presentLayered(settingsHwnd)
 }
 
+func drawSliderRow(cv *Canvas, addZone func(string, int32, int32, int32, int32), id, label string, pad, segX, rightEdge, y int32, val int, dragging bool) RECT {
+	rowH := sc(26)
+	cv.drawText(label, pad, y, pad+sc(44), y+rowH, fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	valW := sc(40)
+	trL := segX + sc(6)
+	trR := rightEdge - valW - sc(8)
+	trCY := y + rowH/2
+	r := RECT{trL, y, trR, y + rowH}
+	addZone(id, trL-sc(8), y, trR+sc(8), y+rowH)
+
+	trH := float64(sc(5))
+	cv.fillRound(float64(trL), float64(trCY)-trH*0.5, float64(trR), float64(trCY)+trH*0.5, trH*0.5, argb(68, 255, 255, 255))
+	knobX := float64(trL) + float64(trR-trL)*float64(val)/100.0
+	if knobX > float64(trL)+2 {
+		cv.fillRound(float64(trL), float64(trCY)-trH*0.5, knobX, float64(trCY)+trH*0.5, trH*0.5, colBlueOn)
+	}
+	knobR := float64(sc(7))
+	if settingsHover == id || dragging {
+		knobR = float64(sc(8))
+	}
+	cv.drawSoftShadow(knobX-knobR, float64(trCY)-knobR+1, knobX+knobR, float64(trCY)+knobR+1, knobR, float64(sc(4)), 80)
+	cv.fillCircle(knobX, float64(trCY), knobR, argb(252, 255, 255, 255))
+	cv.drawText(fmt.Sprintf("%d%%", val), rightEdge-valW, y, rightEdge, y+rowH, fontName, colTextWhite, 145, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+	return r
+}
+
 func drawToggleCard(cv *Canvas, addZone func(string, int32, int32, int32, int32), id string, x, y, w, h int32, title, sub string, on bool) {
 	addZone(id, x, y, x+w, y+h)
 	bg := colCardIdle
@@ -485,8 +527,8 @@ func drawToggleCard(cv *Canvas, addZone func(string, int32, int32, int32, int32)
 	cv.strokeRound(float64(x)+0.5, float64(y)+0.5, float64(x+w)-0.5, float64(y+h)-0.5, float64(sc(11)), 1.0, border)
 
 	tw := sc(40)
-	cv.drawText(title, x+sc(12), y+sc(7), x+w-tw-sc(12), y+sc(27), fontLabel, colTextWhite, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-	cv.drawText(sub, x+sc(12), y+sc(27), x+w-tw-sc(10), y+h-sc(6), fontSmall, colTextSub, 125, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+	cv.drawText(title, x+sc(12), y+sc(6), x+w-tw-sc(12), y+sc(25), fontLabel, colTextWhite, 160, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText(sub, x+sc(12), y+sc(25), x+w-tw-sc(10), y+h-sc(5), fontSmall, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
 
 	swW := float64(sc(36))
 	swH := float64(sc(20))
@@ -519,19 +561,19 @@ func drawCheckCard(cv *Canvas, addZone func(string, int32, int32, int32, int32),
 	cv.fillRound(float64(x), float64(y), float64(x+w), float64(y+h), float64(sc(10)), bg)
 	cv.strokeRound(float64(x)+0.5, float64(y)+0.5, float64(x+w)-0.5, float64(y+h)-0.5, float64(sc(10)), 1.0, border)
 
-	box := float64(sc(17))
+	box := float64(sc(16))
 	bx := float64(x + sc(11))
 	by := float64(y) + (float64(h)-box)*0.5
 	if checked {
 		cv.fillRound(bx, by, bx+box, by+box, float64(sc(5)), colBlueOn)
 		cv.drawCheckmark(bx+box*0.5, by+box*0.5, box*0.66, float64(sc(2)), argb(255, 255, 255, 255))
 	} else {
-		cv.strokeRound(bx+0.5, by+0.5, bx+box-0.5, by+box-0.5, float64(sc(5)), 1.2, argb(120, 255, 255, 255))
+		cv.strokeRound(bx+0.5, by+0.5, bx+box-0.5, by+box-0.5, float64(sc(5)), 1.2, argb(135, 255, 255, 255))
 	}
 
-	tx := x + sc(37)
-	cv.drawText(title, tx, y+sc(2), x+w-sc(8), y+sc(21), fontLabel, colTextWhite, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
-	cv.drawText(sub, tx, y+sc(20), x+w-sc(8), y+h-sc(3), fontSmall, colTextSub, 120, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+	tx := x + sc(36)
+	cv.drawText(title, tx, y+sc(2), x+w-sc(8), y+sc(20), fontLabel, colTextWhite, 160, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+	cv.drawText(sub, tx, y+sc(19), x+w-sc(8), y+h-sc(2), fontSmall, colTextSub, 135, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
 }
 
 func drawPill(cv *Canvas, addZone func(string, int32, int32, int32, int32), id string, x, y, w, h int32, label string, active bool) {
@@ -540,13 +582,13 @@ func drawPill(cv *Canvas, addZone func(string, int32, int32, int32, int32), id s
 	border := colGlassHair
 	if active {
 		bg = colBlueOn
-		border = argb(110, 255, 255, 255)
+		border = argb(120, 255, 255, 255)
 	} else if settingsHover == id {
 		bg = colCardHover
 	}
 	cv.fillRound(float64(x), float64(y), float64(x+w), float64(y+h), float64(sc(8)), bg)
 	cv.strokeRound(float64(x)+0.5, float64(y)+0.5, float64(x+w)-0.5, float64(y+h)-0.5, float64(sc(8)), 1.0, border)
-	cv.drawText(label, x, y, x+w, y+h, fontName, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText(label, x, y, x+w, y+h, fontName, colTextWhite, 140, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 }
 
 func drawGhostBtn(cv *Canvas, addZone func(string, int32, int32, int32, int32), id string, x, y, w, h int32, label string) {
@@ -557,5 +599,5 @@ func drawGhostBtn(cv *Canvas, addZone func(string, int32, int32, int32, int32), 
 	}
 	cv.fillRound(float64(x), float64(y), float64(x+w), float64(y+h), float64(sc(8)), bg)
 	cv.strokeRound(float64(x)+0.5, float64(y)+0.5, float64(x+w)-0.5, float64(y+h)-0.5, float64(sc(8)), 1.0, colGlassHair)
-	cv.drawText(label, x, y, x+w, y+h, fontSmall, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText(label, x, y, x+w, y+h, fontSmall, colTextWhite, 140, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 }

@@ -1,16 +1,19 @@
 package main
 
-// 桌面叠放栏：苹果 Liquid Glass 清透大圆角立体玻璃 + 常用软件拖拽固定直达启动（Dock 快捷区）
-// + 自动贴边收起 + 全局快捷键呼出 + 自研平滑拖动。
+// 桌面叠放栏：苹果 Liquid Glass 可调毛玻璃 + macOS Dock 鱼眼波浪悬停放大动效 +
+// 常用软件拖拽固定直达启动 + 自动贴边收起 + 全局快捷键呼出 + 自研平滑拖动。
 
 import (
 	"fmt"
+	"math"
 	"unsafe"
 )
 
-const timerPanelHide = 21
+const (
+	timerPanelHide = 21
+	timerPanelAnim = 22
+)
 
-// slotKind 区分叠放栏上点中的是「分类叠放」还是「常用快捷启动图标」。
 type slotHit struct {
 	isQuick bool
 	index   int // -1 表示未命中
@@ -20,23 +23,28 @@ var (
 	panelHwnd      uintptr
 	panelCls       *uint16
 	panelSurf      GlassSurface
+	panelBackdrop  *BackdropSample // 1/4 降采样背后壁纸（仅 ~22KB），支持 0~100% 无级模糊
 	panelHover     = slotHit{index: -1}
-	panelOpen      = -1 // 当前展开的分类叠放索引
+	panelOpen      = -1
+	panelScales    []float64 // 苹果 Dock 波浪悬停放大系数
+	panelAnimOn    bool
 	panelDown      bool
 	panelDragging  bool
 	panelTracking  bool
 	panelCollapsed bool
 	panelRaised    bool
+	panelPosX      int32
+	panelPosY      int32
 	dragStartCur   POINT
 	dragStartRect  RECT
 	panelDownLocal POINT
 )
 
 func isHorizontal() bool { return cfg != nil && cfg.Layout == "horizontal" }
-func pW() int32          { return sc(82) }
-func pItemW() int32      { return sc(74) }
+func pW() int32          { return sc(84) }
+func pItemW() int32      { return sc(76) }
 func pPad() int32        { return sc(8) }
-func pItemH() int32      { return sc(72) }
+func pItemH() int32      { return sc(74) }
 func pSep() int32        { return sc(14) }
 
 func hasPanelItems() bool { return len(visible) > 0 || len(quickItems) > 0 }
@@ -87,7 +95,6 @@ func quickSlotRect(i int) RECT {
 	return RECT{sc(6), y + sc(1), pW() - sc(6), y + pItemH() - sc(1)}
 }
 
-// 兼容 popup.go 调用
 func slotRect(i int) RECT { return stackSlotRect(i) }
 
 func createPanel() {
@@ -106,7 +113,6 @@ func applyPanelTheme() {
 	if panelHwnd == 0 {
 		return
 	}
-	// 关闭发灰的系统 Acrylic 虚化，改由 Canvas 绘制通透大圆角苹果 Liquid Glass
 	applyBackdrop(panelHwnd, accentDisabled, 0, false)
 	renderPanel()
 }
@@ -114,6 +120,11 @@ func applyPanelTheme() {
 func setTheme(theme string) {
 	cfg.Theme = theme
 	saveConfig()
+	if theme == "clear" {
+		panelBackdrop = nil
+	} else if cfg.GlassBlur > 0 && panelBackdrop == nil {
+		recapturePanelBackdrop()
+	}
 	applyPanelTheme()
 	applyPopupTheme()
 	applySettingsTheme()
@@ -138,6 +149,31 @@ func setGlassOpacity(op int) {
 	}
 }
 
+func setGlassBlur(blur int) {
+	if blur < 0 {
+		blur = 0
+	} else if blur > 100 {
+		blur = 100
+	}
+	if cfg.GlassBlur == blur {
+		return
+	}
+	wasZero := cfg.GlassBlur == 0
+	cfg.GlassBlur = blur
+	if blur == 0 {
+		panelBackdrop = nil
+	} else if wasZero && cfg.Theme != "clear" && panelBackdrop == nil && !panelCollapsed {
+		recapturePanelBackdrop()
+	}
+	renderPanel()
+	if popupVisible {
+		renderPopup()
+	}
+	if settingsVisible {
+		renderSettings()
+	}
+}
+
 func setLayout(layout string) {
 	if layout != "vertical" && layout != "horizontal" || cfg.Layout == layout {
 		return
@@ -145,6 +181,7 @@ func setLayout(layout string) {
 	cfg.Layout = layout
 	cfg.PanelPosSet = false
 	panelCollapsed = false
+	panelBackdrop = nil
 	saveConfig()
 	hidePopup()
 	updatePanel()
@@ -160,10 +197,12 @@ func setAutoHide(on bool) {
 		pKillTimer.Call(panelHwnd, timerPanelHide)
 		if panelCollapsed {
 			panelCollapsed = false
+			panelBackdrop = nil
 			updatePanel()
 		}
 	} else if !popupVisible && !panelRaised {
 		panelCollapsed = true
+		panelBackdrop = nil
 		updatePanel()
 	}
 }
@@ -179,6 +218,7 @@ func toggleRaisePanel() {
 	pKillTimer.Call(panelHwnd, timerPanelHide)
 	panelRaised = true
 	panelCollapsed = false
+	panelBackdrop = nil
 	updatePanel()
 	forceForeground(panelHwnd)
 }
@@ -192,6 +232,7 @@ func lowerPanel() {
 	if cfg.AutoHide {
 		panelCollapsed = true
 	}
+	panelBackdrop = nil
 	updatePanel()
 }
 
@@ -202,12 +243,88 @@ func panelZOrder() uintptr {
 	return HWND_BOTTOM
 }
 
+// recapturePanelBackdrop 在隐藏 1ms 间隙抓取叠放栏背后的桌面画面（仅 ~22KB，绝不抓到自己）。
+func recapturePanelBackdrop() {
+	if panelHwnd == 0 || !cfg.ShowPanel || !hasPanelItems() || panelCollapsed || cfg.Theme == "clear" || cfg.GlassBlur <= 0 {
+		panelBackdrop = nil
+		return
+	}
+	w, h := panelSize()
+	pShowWindow.Call(panelHwnd, SW_HIDE)
+	panelBackdrop = captureBackdrop(panelPosX, panelPosY, w, h)
+	pSetWindowPos.Call(panelHwnd, panelZOrder(), uintptr(panelPosX), uintptr(panelPosY), uintptr(w), uintptr(h), SWP_NOACTIVATE|SWP_SHOWWINDOW)
+}
+
+func ensurePanelScales() {
+	total := len(visible) + len(quickItems)
+	if len(panelScales) != total {
+		panelScales = make([]float64, total)
+		for i := range panelScales {
+			panelScales[i] = 1.0
+		}
+	}
+}
+
+func hoverFlatIdx() int {
+	if panelHover.index < 0 {
+		return -1
+	}
+	if panelHover.isQuick {
+		return len(visible) + panelHover.index
+	}
+	return panelHover.index
+}
+
+func startPanelAnim() {
+	if !panelAnimOn && panelHwnd != 0 {
+		panelAnimOn = true
+		pSetTimer.Call(panelHwnd, timerPanelAnim, 16, 0)
+	}
+}
+
+func stopPanelAnim() {
+	if panelAnimOn {
+		panelAnimOn = false
+		pKillTimer.Call(panelHwnd, timerPanelAnim)
+	}
+}
+
+func stepPanelAnim() bool {
+	ensurePanelScales()
+	hIdx := hoverFlatIdx()
+	moving := false
+	for i := range panelScales {
+		target := 1.0
+		if hIdx >= 0 && !panelDragging {
+			dist := i - hIdx
+			if dist < 0 {
+				dist = -dist
+			}
+			switch dist {
+			case 0:
+				target = 1.20 // 苹果 Dock 主悬停图标放大
+			case 1:
+				target = 1.08 // 紧邻左右图标波浪联动微放大
+			}
+		}
+		ds := target - panelScales[i]
+		if math.Abs(ds) < 0.005 {
+			panelScales[i] = target
+		} else {
+			panelScales[i] += ds * 0.32
+			moving = true
+		}
+	}
+	return moving
+}
+
 func updatePanel() {
 	if panelHwnd == 0 {
 		return
 	}
 	if !cfg.ShowPanel || !hasPanelItems() {
 		pShowWindow.Call(panelHwnd, SW_HIDE)
+		panelBackdrop = nil
 		return
 	}
 	ew, eh := panelExpandedSize()
@@ -251,6 +368,16 @@ func updatePanel() {
 		}
 	}
 
+	moved := x != panelPosX || y != panelPosY || panelSurf.w != w || panelSurf.h != h
+	panelPosX, panelPosY = x, y
+
+	if !panelCollapsed && cfg.Theme != "clear" && cfg.GlassBlur > 0 && (moved || panelBackdrop == nil) {
+		pShowWindow.Call(panelHwnd, SW_HIDE)
+		panelBackdrop = captureBackdrop(x, y, w, h)
+	} else if panelCollapsed || cfg.Theme == "clear" || cfg.GlassBlur <= 0 {
+		panelBackdrop = nil
+	}
+
 	pSetWindowPos.Call(panelHwnd, panelZOrder(), uintptr(x), uintptr(y), uintptr(w), uintptr(h), SWP_NOACTIVATE|SWP_SHOWWINDOW)
 	panelOpen = -1
 	for i, s := range visible {
@@ -258,6 +385,7 @@ func updatePanel() {
 			panelOpen = i
 		}
 	}
+	ensurePanelScales()
 	requestPanelThumbs()
 	renderPanel()
 }
@@ -289,11 +417,15 @@ func finishDrag() {
 	wa := workAreaAt(r.Left+w/2, r.Top+h/2)
 	nx := max(wa.Left, min(r.Left, wa.Right-w))
 	ny := max(wa.Top, min(r.Top, wa.Bottom-h))
+	panelPosX, panelPosY = nx, ny
 	if nx != r.Left || ny != r.Top {
 		pSetWindowPos.Call(panelHwnd, panelZOrder(), uintptr(nx), uintptr(ny), 0, 0, SWP_NOSIZE|SWP_NOACTIVATE)
 	}
 	cfg.PanelX, cfg.PanelY, cfg.PanelPosSet = nx, ny, true
 	saveConfig()
+	if cfg.Theme != "clear" && cfg.GlassBlur > 0 {
+		recapturePanelBackdrop()
+	}
 	renderPanel()
 }
 
@@ -328,19 +460,25 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case WM_DROPFILES:
-		// 拖入软件/文件/文件夹到叠放栏，自动扩增到常用快捷启动区
 		files := droppedFiles(wp)
 		if n := addQuickLaunch(files...); n > 0 {
 			notify("已添加到快捷栏", fmt.Sprintf("已固定 %d 个常用项，单击即可直接启动。", n))
 		}
 		return 0
 	case WM_TIMER:
-		if wp == timerPanelHide {
+		switch wp {
+		case timerPanelHide:
 			pKillTimer.Call(hwnd, timerPanelHide)
 			if cfg.AutoHide && !panelTracking && !popupVisible && !panelDragging && !panelRaised {
 				panelCollapsed = true
 				updatePanel()
 			}
+			return 0
+		case timerPanelAnim:
+			if !stepPanelAnim() {
+				stopPanelAnim()
+			}
+			renderPanel()
 			return 0
 		}
 	case WM_MOUSEMOVE:
@@ -348,12 +486,17 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		pKillTimer.Call(hwnd, timerPanelHide)
 		if panelCollapsed {
 			panelCollapsed = false
+			panelBackdrop = nil
 			updatePanel()
 		}
 		if panelDown {
 			if !panelDragging && (abs32(x-panelDownLocal.X) > sc(4) || abs32(y-panelDownLocal.Y) > sc(4)) {
 				panelDragging = true
 				panelHover = slotHit{index: -1}
+				stopPanelAnim()
+				for i := range panelScales {
+					panelScales[i] = 1.0
+				}
 				hidePopup()
 				renderPanel()
 			}
@@ -373,6 +516,7 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		if h := panelHitSlot(x, y); h != panelHover {
 			panelHover = h
+			startPanelAnim()
 			renderPanel()
 		}
 		return 0
@@ -380,6 +524,7 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		panelTracking = false
 		if panelHover.index != -1 {
 			panelHover = slotHit{index: -1}
+			startPanelAnim()
 			renderPanel()
 		}
 		if cfg.AutoHide && !popupVisible && !panelDragging && !panelRaised {
@@ -389,6 +534,7 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case WM_LBUTTONDOWN:
 		if panelCollapsed {
 			panelCollapsed = false
+			panelBackdrop = nil
 			updatePanel()
 			return 0
 		}
@@ -435,7 +581,9 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		panelMenu(panelHitSlot(x, y))
 		return 0
 	case WM_DESTROY:
+		stopPanelAnim()
 		panelSurf.release()
+		panelBackdrop = nil
 		if hwnd == panelHwnd {
 			panelHwnd = 0
 		}
@@ -463,7 +611,7 @@ func panelMenu(hit slotHit) {
 		)
 	}
 	items = append(items,
-		menuItem{ID: 10, Text: "收纳设置…（透明度/贴边/热键/类型）"},
+		menuItem{ID: 10, Text: "收纳设置…（模糊度/透明度/类型）"},
 		menuItem{ID: 1, Text: "立即整理桌面"},
 		menuItem{ID: 2, Text: "打开收纳文件夹"},
 	)
@@ -480,9 +628,9 @@ func panelMenu(hit slotHit) {
 		menuItem{ID: 16, Text: "排布：横排（Dock 样式）", Checked: isHorizontal()},
 		menuItem{ID: 17, Text: "自动贴边收起（鼠标滑过浮出）", Checked: cfg.AutoHide},
 		menuItem{},
-		menuItem{ID: 11, Text: "外观：苹果液态玻璃（清透无虚化）", Checked: cfg.Theme == "glass"},
+		menuItem{ID: 11, Text: "外观：苹果液态毛玻璃", Checked: cfg.Theme == "glass"},
 		menuItem{ID: 12, Text: "外观：纯透明（无底框）", Checked: cfg.Theme == "clear"},
-		menuItem{ID: 13, Text: "外观：深色通透玻璃", Checked: cfg.Theme == "frosted"},
+		menuItem{ID: 13, Text: "外观：深色磨砂玻璃", Checked: cfg.Theme == "frosted"},
 		menuItem{},
 		menuItem{ID: 3, Text: "叠放栏回到默认位置"},
 		menuItem{ID: 4, Text: "隐藏叠放栏（可在托盘重新打开）"},
@@ -531,6 +679,7 @@ func panelMenu(hit slotHit) {
 		setTheme("frosted")
 	case 3:
 		cfg.PanelPosSet = false
+		panelBackdrop = nil
 		saveConfig()
 		updatePanel()
 	case 4:
@@ -544,11 +693,19 @@ func renderPanel() {
 	if panelHwnd == 0 || !cfg.ShowPanel || !hasPanelItems() {
 		return
 	}
+	ensurePanelScales()
 	w, h := panelSize()
 	isClear := cfg.Theme == "clear"
 	isDark := cfg.Theme == "frosted"
 	rad := float64(sc(22))
-	cv := panelSurf.prepare(w, h, rad, cfg.GlassOpacity, isDark, isClear || panelCollapsed)
+	// 拖动期间临时显示清透水滴玻璃（不采样陈旧背景），松手瞬间无缝贴合新位置壁纸毛玻璃
+	blur := cfg.GlassBlur
+	bd := panelBackdrop
+	if panelDragging {
+		blur = 0
+		bd = nil
+	}
+	cv := panelSurf.prepare(w, h, rad, cfg.GlassOpacity, blur, isDark, isClear || panelCollapsed, bd)
 	if cv == nil {
 		return
 	}
@@ -570,40 +727,39 @@ func renderPanel() {
 		}
 	}
 
-	// 1. 绘制分类叠放区
+	// 1. 分类叠放区（带苹果 Dock 波浪放大）
 	for i, st := range visible {
 		r := stackSlotRect(i)
 		cx := (r.Left + r.Right) / 2
 		if isClear {
 			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(1, 0, 0, 0))
 		}
-		liftY := int32(0)
+		scVal := panelScales[i]
 		if i == panelOpen {
-			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(62, 255, 255, 255))
+			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(58, 255, 255, 255))
 			cv.strokeRound(float64(r.Left)+0.5, float64(r.Top)+0.5, float64(r.Right)-0.5, float64(r.Bottom)-0.5, float64(sc(12)), 1.0, argb(125, 255, 255, 255))
-			liftY = -sc(1)
 		} else if !panelHover.isQuick && panelHover.index == i {
-			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(42, 255, 255, 255))
-			liftY = -sc(2)
+			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(36, 255, 255, 255))
 		}
-		drawStackIcon(cv, st, cx, r.Top+sc(3)+liftY)
+		lift := int32((scVal-1.0)*float64(sc(15)) + 0.5)
+		drawStackIconScaled(cv, st, cx, r.Top+sc(5)-lift, scVal)
 		flags := uint32(DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
-		cv.drawText(st.Name, r.Left+sc(2), r.Top+sc(52), r.Right-sc(2), r.Top+sc(69), fontLabel, colTextWhite, shadowA, flags)
+		cv.drawText(st.Name, r.Left+sc(2), r.Top+sc(54), r.Right-sc(2), r.Top+sc(71), fontLabel, colTextWhite, shadowA, flags)
 	}
 
-	// 2. 分隔线（同时存在叠放与常用软件时）
+	// 2. 分隔线
 	if len(visible) > 0 && len(quickItems) > 0 {
 		if isHorizontal() {
 			sx := pPad() + int32(len(visible))*pItemW() + pSep()/2
-			cv.fillRect(sx, pPad()+sc(14), sx+1, h-pPad()-sc(14), argb(95, 255, 255, 255))
+			cv.fillRect(sx, pPad()+sc(14), sx+1, h-pPad()-sc(14), argb(105, 255, 255, 255))
 		} else {
 			sy := pPad() + int32(len(visible))*pItemH() + pSep()/2
-			cv.fillRect(sc(16), sy, w-sc(16), sy+1, argb(95, 255, 255, 255))
+			cv.fillRect(sc(16), sy, w-sc(16), sy+1, argb(105, 255, 255, 255))
 		}
 	}
 
-	// 3. 绘制常用快捷启动区（单击直达启动）
-	qSz := sc(40)
+	// 3. 常用快捷启动区（同样支持苹果 Dock 波浪悬停放大！）
+	baseQ := sc(38)
 	for i := range quickItems {
 		it := &quickItems[i]
 		r := quickSlotRect(i)
@@ -611,17 +767,18 @@ func renderPanel() {
 		if isClear {
 			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(1, 0, 0, 0))
 		}
-		liftY := int32(0)
+		scVal := panelScales[len(visible)+i]
 		if panelHover.isQuick && panelHover.index == i {
-			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(42, 255, 255, 255))
-			liftY = -sc(2)
+			cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), float64(sc(12)), argb(36, 255, 255, 255))
 		}
+		qSz := int32(float64(baseQ)*scVal + 0.5)
+		lift := int32((scVal-1.0)*float64(sc(15)) + 0.5)
 		ix := cx - qSz/2
-		iy := r.Top + sc(9) + liftY
-		if t := getThumbCached(it, qSz); t != nil {
+		iy := r.Top + sc(11) + (baseQ-qSz)/2 - lift
+		if t := getThumbCached(it, sc(40)); t != nil {
 			if t.opaque {
 				dx, dy, dw, dh := thumbRect(t, ix, iy, qSz)
-				cv.drawSoftShadow(float64(dx), float64(dy+sc(2)), float64(dx+dw), float64(dy+dh+sc(2)), float64(sc(9)), float64(sc(5)), 65)
+				cv.drawSoftShadow(float64(dx), float64(dy+sc(2)), float64(dx+dw), float64(dy+dh+sc(2)), float64(sc(9)), float64(sc(5)), 68)
 				cv.drawThumb(t, ix, iy, qSz, float64(sc(9)))
 			} else {
 				cv.drawThumb(t, ix, iy, qSz, 0)
@@ -630,21 +787,22 @@ func renderPanel() {
 			cv.fillRound(float64(ix+sc(2)), float64(iy+sc(2)), float64(ix+qSz-sc(2)), float64(iy+qSz-sc(2)), float64(sc(10)), argb(48, 255, 255, 255))
 		}
 		flags := uint32(DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
-		cv.drawText(it.Name, r.Left+sc(2), r.Top+sc(52), r.Right-sc(2), r.Top+sc(69), fontLabel, colTextWhite, shadowA, flags)
+		cv.drawText(it.Name, r.Left+sc(2), r.Top+sc(54), r.Right-sc(2), r.Top+sc(71), fontLabel, colTextWhite, shadowA, flags)
 	}
 	cv.presentLayered(panelHwnd)
 }
 
-func drawStackIcon(cv *Canvas, st *Stack, cx, top int32) {
-	cs := float64(sc(40))
-	rad := float64(sc(9))
-	ftop := float64(top + sc(7))
+func drawStackIconScaled(cv *Canvas, st *Stack, cx, top int32, scaleFactor float64) {
+	baseCS := float64(sc(38))
+	cs := baseCS * scaleFactor
+	rad := float64(sc(9)) * scaleFactor
+	ftop := float64(top+sc(7)) + (baseCS-cs)*0.5
 	n := min(len(st.Items), 3)
 
 	backCols := []uint32{colCardFront, colCardMid, colCardBack}
 	for k := n - 1; k >= 1; k-- {
-		shrink := float64(k) * float64(sc(3))
-		lift := float64(k) * float64(sc(3))
+		shrink := float64(k) * float64(sc(3)) * scaleFactor
+		lift := float64(k) * float64(sc(3)) * scaleFactor
 		bw := cs - shrink*2
 		bx0 := float64(cx) - bw*0.5
 		by0 := ftop - lift
@@ -655,20 +813,22 @@ func drawStackIcon(cv *Canvas, st *Stack, cx, top int32) {
 
 	x0 := float64(cx) - cs*0.5
 	y0 := ftop
-	cv.drawSoftShadow(x0, y0+float64(sc(2)), x0+cs, y0+cs+float64(sc(2)), rad, float64(sc(5)), 74)
+	shA := byte(min(74+int((scaleFactor-1.0)*120), 108))
+	cv.drawSoftShadow(x0, y0+float64(sc(2)), x0+cs, y0+cs+float64(sc(2)), rad, float64(sc(5)), shA)
 
 	inner := sc(34)
 	t := getThumbCached(&st.Items[0], inner)
 	if t != nil && t.opaque {
 		cv.fillRound(x0, y0, x0+cs, y0+cs, rad, argb(238, 255, 255, 255))
-		pad := sc(2)
-		cv.drawThumb(t, int32(x0)+pad, int32(y0)+pad, int32(cs)-pad*2, float64(sc(7)))
+		pad := int32(float64(sc(2))*scaleFactor + 0.5)
+		cv.drawThumb(t, int32(x0)+pad, int32(y0)+pad, int32(cs)-pad*2, float64(sc(7))*scaleFactor)
 		cv.strokeRound(x0+0.5, y0+0.5, x0+cs-0.5, y0+cs-0.5, rad, 1.0, colCardEdge)
 	} else {
 		cv.fillRound(x0, y0, x0+cs, y0+cs, rad, colCardFront)
 		cv.strokeRound(x0+0.5, y0+0.5, x0+cs-0.5, y0+cs-0.5, rad, 1.0, colCardEdge)
 		if t != nil {
-			cv.drawThumb(t, int32(x0)+sc(4), int32(y0)+sc(4), int32(cs)-sc(8), 0)
+			pad := int32(float64(sc(4))*scaleFactor + 0.5)
+			cv.drawThumb(t, int32(x0)+pad, int32(y0)+pad, int32(cs)-pad*2, 0)
 		}
 	}
 
@@ -679,13 +839,13 @@ func drawStackIcon(cv *Canvas, st *Stack, cx, top int32) {
 		}
 		bh := sc(14)
 		bw := max(bh, textWidth(label, fontBadge)+sc(8))
-		bx1 := int32(x0+cs) + sc(6)
+		bx1 := int32(x0+cs) + sc(5)
 		by0 := int32(y0) - sc(4)
 		bx0 := bx1 - bw
 		by1 := by0 + bh
 		cv.drawSoftShadow(float64(bx0), float64(by0+1), float64(bx1), float64(by1+1), float64(bh)*0.5, float64(sc(3)), 60)
-		cv.fillRound(float64(bx0), float64(by0), float64(bx1), float64(by1), float64(bh)*0.5, argb(182, 24, 30, 42))
-		cv.strokeRound(float64(bx0)+0.5, float64(by0)+0.5, float64(bx1)-0.5, float64(by1)-0.5, float64(bh)*0.5, 1.0, argb(110, 255, 255, 255))
+		cv.fillRound(float64(bx0), float64(by0), float64(bx1), float64(by1), float64(bh)*0.5, argb(188, 24, 30, 42))
+		cv.strokeRound(float64(bx0)+0.5, float64(by0)+0.5, float64(bx1)-0.5, float64(by1)-0.5, float64(bh)*0.5, 1.0, argb(115, 255, 255, 255))
 		cv.drawText(label, bx0, by0, bx1, by1, fontBadge, colTextWhite, 0, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 	}
 }

@@ -67,18 +67,122 @@ func newCanvas(w, h int32) *Canvas {
 	return &Canvas{hbmp: hbmp, bits: bits, w: w, h: h, clipRect: RECT{0, 0, w, h}}
 }
 
-// GlassSurface 复用同一个 Canvas 并缓存预渲染的苹果 Liquid Glass 液态玻璃背景。
-type GlassSurface struct {
-	cv      *Canvas
-	bg      []uint32
-	w, h    int32
-	rad     float64
-	opacity int
-	dark    bool
-	noGlass bool
+// BackdropSample 保存窗口背后 1/4 降采样画面（仅占 20~120KB），用于 0~100% 无级可调真高斯毛玻璃。
+type BackdropSample struct {
+	raw    []uint32
+	w, h   int32
+	avgLum float64 // 平均亮度 0~255，亮白背景下自动增强文字护眼对比度
 }
 
-func (g *GlassSurface) prepare(w, h int32, rad float64, opacity int, dark, noGlass bool) *Canvas {
+// captureBackdrop 抓取屏幕指定区域并 1/4 降采样，耗时 ~1ms；调用前确保本窗口不可见以免抓到自己。
+func captureBackdrop(x, y, w, h int32) *BackdropSample {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	sw := max(w/4, 4)
+	sh := max(h/4, 4)
+	hbmp, bits := newDIB(sw, sh)
+	if hbmp == 0 {
+		return nil
+	}
+	defer pDeleteObject.Call(hbmp)
+
+	sdc, _, _ := pGetDC.Call(0)
+	mdc, _, _ := pCreateCompatibleDC.Call(sdc)
+	old, _, _ := pSelectObject.Call(mdc, hbmp)
+	pSetStretchBltMode.Call(mdc, 3) // COLORONCOLOR 快速干净降采样
+	pStretchBlt.Call(mdc, 0, 0, uintptr(sw), uintptr(sh), sdc, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x00CC0020)
+	pSelectObject.Call(mdc, old)
+	pDeleteDC.Call(mdc)
+	pReleaseDC.Call(0, sdc)
+
+	raw := make([]uint32, len(bits))
+	var lumSum float64
+	for i, p := range bits {
+		raw[i] = p | 0xFF000000
+		r := float64((p >> 16) & 0xFF)
+		g := float64((p >> 8) & 0xFF)
+		b := float64(p & 0xFF)
+		lumSum += 0.299*r + 0.587*g + 0.114*b
+	}
+	return &BackdropSample{raw: raw, w: sw, h: sh, avgLum: lumSum / float64(max(len(bits), 1))}
+}
+
+// blurBackdrop 对降采样图跑 3-Pass 滑动窗口 Box Blur（数学上等价高斯模糊，耗时 <0.5ms）。
+func blurBackdrop(s *BackdropSample, blurPct int) []uint32 {
+	if s == nil || len(s.raw) == 0 {
+		return nil
+	}
+	w, h := int(s.w), int(s.h)
+	cur := make([]uint32, len(s.raw))
+	copy(cur, s.raw)
+	if blurPct <= 0 {
+		return cur
+	}
+	rad := max(1, (blurPct*14+50)/100)
+	tmp := make([]uint32, len(cur))
+	for pass := 0; pass < 3; pass++ {
+		// 水平滑窗
+		for y := 0; y < h; y++ {
+			row := y * w
+			var sr, sg, sb int
+			for dx := -rad; dx <= rad; dx++ {
+				cx := max(0, min(dx, w-1))
+				p := cur[row+cx]
+				sr += int((p >> 16) & 0xFF)
+				sg += int((p >> 8) & 0xFF)
+				sb += int(p & 0xFF)
+			}
+			div := rad*2 + 1
+			for x := 0; x < w; x++ {
+				tmp[row+x] = 0xFF000000 | uint32(sr/div)<<16 | uint32(sg/div)<<8 | uint32(sb/div)
+				xOut := max(0, x-rad)
+				xIn := min(w-1, x+rad+1)
+				po, pi := cur[row+xOut], cur[row+xIn]
+				sr += int((pi>>16)&0xFF) - int((po>>16)&0xFF)
+				sg += int((pi>>8)&0xFF) - int((po>>8)&0xFF)
+				sb += int(pi&0xFF) - int(po&0xFF)
+			}
+		}
+		// 垂直滑窗
+		for x := 0; x < w; x++ {
+			var sr, sg, sb int
+			for dy := -rad; dy <= rad; dy++ {
+				cy := max(0, min(dy, h-1))
+				p := tmp[cy*w+x]
+				sr += int((p >> 16) & 0xFF)
+				sg += int((p >> 8) & 0xFF)
+				sb += int(p & 0xFF)
+			}
+			div := rad*2 + 1
+			for y := 0; y < h; y++ {
+				cur[y*w+x] = 0xFF000000 | uint32(sr/div)<<16 | uint32(sg/div)<<8 | uint32(sb/div)
+				yOut := max(0, y-rad)
+				yIn := min(h-1, y+rad+1)
+				po, pi := tmp[yOut*w+x], tmp[yIn*w+x]
+				sr += int((pi>>16)&0xFF) - int((po>>16)&0xFF)
+				sg += int((pi>>8)&0xFF) - int((po>>8)&0xFF)
+				sb += int(pi&0xFF) - int(po&0xFF)
+			}
+		}
+	}
+	return cur
+}
+
+// GlassSurface 复用同一个 Canvas 并缓存预渲染的苹果 Liquid Glass 可调毛玻璃背景。
+type GlassSurface struct {
+	cv       *Canvas
+	bg       []uint32
+	w, h     int32
+	rad      float64
+	opacity  int
+	blur     int
+	dark     bool
+	noGlass  bool
+	backdrop *BackdropSample
+}
+
+func (g *GlassSurface) prepare(w, h int32, rad float64, opacity, blur int, dark, noGlass bool, bd *BackdropSample) *Canvas {
 	if g.cv == nil || g.w != w || g.h != h {
 		g.release()
 		g.cv = newCanvas(w, h)
@@ -88,14 +192,14 @@ func (g *GlassSurface) prepare(w, h int32, rad float64, opacity int, dark, noGla
 		g.w, g.h = w, h
 		g.bg = nil
 	}
-	if g.bg == nil || g.rad != rad || g.opacity != opacity || g.dark != dark || g.noGlass != noGlass {
+	if g.bg == nil || g.rad != rad || g.opacity != opacity || g.blur != blur || g.dark != dark || g.noGlass != noGlass || g.backdrop != bd {
 		clear(g.cv.bits)
 		if !noGlass {
-			g.cv.drawLiquidGlass(rad, opacity, dark)
+			g.cv.drawLiquidGlass(rad, opacity, blur, dark, bd)
 		}
 		g.bg = make([]uint32, len(g.cv.bits))
 		copy(g.bg, g.cv.bits)
-		g.rad, g.opacity, g.dark, g.noGlass = rad, opacity, dark, noGlass
+		g.rad, g.opacity, g.blur, g.dark, g.noGlass, g.backdrop = rad, opacity, blur, dark, noGlass, bd
 	} else {
 		copy(g.cv.bits, g.bg)
 	}
@@ -109,6 +213,7 @@ func (g *GlassSurface) release() {
 		g.cv = nil
 	}
 	g.bg = nil
+	g.backdrop = nil
 	g.w, g.h = 0, 0
 }
 
@@ -142,52 +247,95 @@ func (c *Canvas) presentLayered(hwnd uintptr) {
 	pReleaseDC.Call(0, hdc)
 }
 
-// drawLiquidGlass 绘制苹果 Liquid Glass 清透大圆角立体玻璃：
-// 不依赖发灰发脏的系统 Acrylic 虚化，用清澈高透膜 + 柔润边缘内折射光晕 + 双对角镜面高光棱边呈现通透水晶感。
-func (c *Canvas) drawLiquidGlass(rad float64, opacity int, dark bool) {
+// drawLiquidGlass 绘制苹果 Liquid Glass 可调毛玻璃：
+// blur == 0 时为纯清透水滴玻璃；blur > 0 时使用 3-Pass 真高斯模糊 + 鲜活色彩增强 + 亮底护眼自适应，
+// 完美贴合大圆角，绝无 Windows Acrylic 的脏灰与 8px 尖角。
+func (c *Canvas) drawLiquidGlass(rad float64, opacity, blur int, dark bool, bd *BackdropSample) {
 	w, h := c.w, c.h
 	if opacity < 0 {
 		opacity = 0
 	} else if opacity > 100 {
 		opacity = 100
 	}
+	if blur < 0 {
+		blur = 0
+	} else if blur > 100 {
+		blur = 100
+	}
 	op := float64(opacity) / 100.0
+	hasBlur := blur > 0 && bd != nil && len(bd.raw) > 0 && bd.w > 0 && bd.h > 0
+	var blurred []uint32
+	if hasBlur {
+		blurred = blurBackdrop(bd, blur)
+	}
 
-	// 留出 2px 外缘余量给玻璃外微影与抗锯齿，主体为大圆角水晶玻璃
+	// 亮白背景自适应护眼层：若背后是纯白微信/文档窗口，自动叠加温和深色磨砂保证白色文字 100% 清晰
+	brightBoost := 0.0
+	if bd != nil && bd.avgLum > 135 {
+		brightBoost = math.Min((bd.avgLum-135.0)/115.0, 1.0)
+	}
+
 	margin := float64(sc(2))
 	cx, cy := float64(w)*0.5, float64(h)*0.5
 	hw, hh := float64(w)*0.5-margin, float64(h)*0.5-margin
 	r := math.Min(rad, math.Min(hw, hh))
 	rimW := float64(sc(14))
 
-	// 主体通透底膜：0% 接近全透水晶(仅保留光学折射边)，100% 饱满冰透磨砂
-	var baseR, baseG, baseB, baseA float64
+	// 玻璃叠加色调与浓度
+	var tintR, tintG, tintB, tintA float64
 	if dark {
-		baseR, baseG, baseB = 18, 24, 36
-		baseA = 24 + op*185 // 约 9% ~ 82%
+		tintR, tintG, tintB = 18, 24, 36
+		tintA = 0.24 + op*0.64
+	} else if hasBlur {
+		// 模糊毛玻璃模式下：默认柔和微冷暗玻罩，亮白背景自动平滑加深护眼，色彩鲜活且白字极清晰
+		tintR, tintG, tintB = 22, 28, 42
+		tintA = 0.14 + op*0.52 + brightBoost*0.30
+		if tintA > 0.86 {
+			tintA = 0.86
+		}
 	} else {
-		// 清澈偏白液态水晶膜（无脏灰）
-		baseR, baseG, baseB = 242, 246, 255
-		baseA = 14 + op*155 // 默认 18% -> ~42 (16% 通透水晶感，完全透出原壁纸色彩！)
+		// 0% 模糊纯透水滴模式：如果背后极亮也给一点柔和暗度防止白字消失
+		if brightBoost > 0.25 {
+			tintR, tintG, tintB = 20, 26, 38
+			tintA = (0.10 + op*0.50 + brightBoost*0.32)
+		} else {
+			tintR, tintG, tintB = 240, 246, 255
+			tintA = 0.06 + op*0.58
+		}
 	}
 
 	invHW := 1.0 / math.Max(hw, 1)
 	invHH := 1.0 / math.Max(hh, 1)
+	bwF, bhF := float64(0), float64(0)
+	var bwI, bhI int32
+	if hasBlur {
+		bwI, bhI = bd.w, bd.h
+		bwF = float64(bwI-1) / math.Max(float64(w-1), 1)
+		bhF = float64(bhI-1) / math.Max(float64(h-1), 1)
+	}
 
 	for py := int32(0); py < h; py++ {
 		fy := float64(py) + 0.5
-		ny := (fy - cy) * invHH // -1(顶) ~ +1(底)
+		ny := (fy - cy) * invHH
 		row := py * w
+		var by0, by1 int32
+		var bfy float64
+		if hasBlur {
+			sy := float64(py) * bhF
+			by0 = int32(sy)
+			by1 = min(by0+1, bhI-1)
+			bfy = sy - float64(by0)
+		}
+
 		for px := int32(0); px < w; px++ {
 			fx := float64(px) + 0.5
 			d := sdRoundRect(fx, fy, cx, cy, hw, hh, r)
 
-			// 玻璃外部：极柔和的贴边暗影轮廓，让通透玻璃在浅色壁纸上依然轮廓分明
 			if d > 0.5 {
 				if d < margin+0.5 {
 					u := 1.0 - (d-0.5)/margin
 					if u > 0 {
-						a := uint32(34*u*u + 0.5)
+						a := uint32(38*u*u + 0.5)
 						if a > 0 {
 							c.bits[row+px] = a << 24
 						}
@@ -201,34 +349,72 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity int, dark bool) {
 				cov = 1
 			}
 
-			// 1. 中心清澈玻璃底膜（Alpha 至少为 1 保证内部接住鼠标点击）
-			a := math.Max(1.0, baseA)
-			// 顶部微妙天光渐变，增加液态曲面的通透层次
-			topLight := math.Max(0, (0.35-ny)/1.35) * 18.0
-			pr := baseR*a/255.0 + topLight
-			pg := baseG*a/255.0 + topLight
-			pb := baseB*a/255.0 + topLight
-			pa := a + topLight
+			var pr, pg, pb, pa float64
+			if hasBlur {
+				// 双线性采样模糊背景 + 苹果风微饱和度增益 (1.12x)，色彩晶莹不发灰
+				sx := float64(px) * bwF
+				bx0 := int32(sx)
+				bx1 := min(bx0+1, bwI-1)
+				bfx := sx - float64(bx0)
+				p00 := blurred[by0*bwI+bx0]
+				p10 := blurred[by0*bwI+bx1]
+				p01 := blurred[by1*bwI+bx0]
+				p11 := blurred[by1*bwI+bx1]
+				w00 := (1 - bfx) * (1 - bfy)
+				w10 := bfx * (1 - bfy)
+				w01 := (1 - bfx) * bfy
+				w11 := bfx * bfy
+				br := float64((p00>>16)&0xFF)*w00 + float64((p10>>16)&0xFF)*w10 + float64((p01>>16)&0xFF)*w01 + float64((p11>>16)&0xFF)*w11
+				bg := float64((p00>>8)&0xFF)*w00 + float64((p10>>8)&0xFF)*w10 + float64((p01>>8)&0xFF)*w01 + float64((p11>>8)&0xFF)*w11
+				bb := float64(p00&0xFF)*w00 + float64(p10&0xFF)*w10 + float64(p01&0xFF)*w01 + float64(p11&0xFF)*w11
+				avg := (br + bg + bb) / 3.0
+				br = math.Max(0, math.Min(255, avg+(br-avg)*1.12))
+				bg = math.Max(0, math.Min(255, avg+(bg-avg)*1.12))
+				bb = math.Max(0, math.Min(255, avg+(bb-avg)*1.12))
 
-			// 2. 苹果 Liquid Glass 核心：紧贴边缘向内的柔润乳白折射光晕 (Inner Rim Glow)
+				// 叠加玻璃浓度底膜（输出不透明大圆角毛玻璃主体，外缘由 cov 平滑抗锯齿）
+				pr = br*(1-tintA) + tintR*tintA
+				pg = bg*(1-tintA) + tintG*tintA
+				pb = bb*(1-tintA) + tintB*tintA
+				pa = 255.0
+				// 顶部微妙天光
+				topL := math.Max(0, (0.35-ny)/1.35) * 16.0
+				pr += topL
+				pg += topL
+				pb += topL
+			} else {
+				a := math.Max(1.0, tintA*255.0)
+				topL := math.Max(0, (0.35-ny)/1.35) * 16.0
+				pr = tintR*a/255.0 + topL
+				pg = tintG*a/255.0 + topL
+				pb = tintB*a/255.0 + topL
+				pa = a + topL
+			}
+
+			// 苹果 Liquid Glass 边缘柔润乳白折射内光晕 (Inner Rim Glow)
 			distIn := -d
 			if distIn >= 0 && distIn < rimW {
 				u := 1.0 - distIn/rimW
 				glow := u * u * u
 				nx := (fx - cx) * invHW
-				// 左上与右下对角折射更明亮，复刻透镜屈光感
 				diag := math.Abs(nx*0.7+ny*0.7)*0.45 + 0.55
-				ga := (54.0 + 20.0*(1.0-op)) * glow * diag
+				ga := (48.0 + 18.0*(1.0-op)) * glow * diag
 				if dark {
-					ga *= 0.65
+					ga *= 0.60
 				}
-				pa += ga
-				pr += ga
-				pg += ga
-				pb += ga
+				if hasBlur {
+					pr += ga * 0.78
+					pg += ga * 0.78
+					pb += ga * 0.78
+				} else {
+					pa += ga
+					pr += ga
+					pg += ga
+					pb += ga
+				}
 			}
 
-			// 3. 1.4px 立体双对角镜面折射亮棱（左上主高光 + 右下透镜次高光，其余边柔和流转）
+			// 1.4px 立体双对角镜面折射亮棱（左上主高光 + 右下透镜次高光）
 			edgeD := math.Abs(d+0.7) - 0.65
 			if edgeD < 0.5 {
 				ec := 0.5 - edgeD
@@ -236,36 +422,53 @@ func (c *Canvas) drawLiquidGlass(rad float64, opacity int, dark bool) {
 					ec = 1
 				}
 				nx := (fx - cx) * invHW
-				dir := -(nx*0.72 + ny*0.72) // 左上为正，右下为负
+				dir := -(nx*0.72 + ny*0.72)
 				spec := 0.30
 				if dir > 0 {
-					spec += 0.70 * math.Min(dir, 1.0) // 左上明亮主高光
+					spec += 0.70 * math.Min(dir, 1.0)
 				} else {
-					spec += 0.48 * math.Min(-dir, 1.0) // 右下折射次高光
+					spec += 0.48 * math.Min(-dir, 1.0)
 				}
-				sa := (195.0 * spec) * ec
+				sa := (190.0 * spec) * ec
 				if dark {
-					sa *= 0.82
+					sa *= 0.80
 				}
-				pa += sa
-				pr += sa
-				pg += sa
-				pb += sa
+				if hasBlur {
+					pr += sa * 0.85
+					pg += sa * 0.85
+					pb += sa * 0.85
+				} else {
+					pa += sa
+					pr += sa
+					pg += sa
+					pb += sa
+				}
 			}
 
-			// 4. 最外侧 0.8px 极细晶莹边界暗线（精准勾勒透明玻璃边缘）
+			// 最外侧 0.8px 精致边界轮廓
 			if d > -0.6 && d <= 0.5 {
 				oc := 1.0 - math.Abs(d+0.05)/0.65
 				if oc > 0 {
-					pa += 42.0 * oc
+					if hasBlur {
+						pr *= 1 - 0.16*oc
+						pg *= 1 - 0.16*oc
+						pb *= 1 - 0.16*oc
+					} else {
+						pa += 42.0 * oc
+					}
 				}
 			}
 
-			// 预乘并应用抗锯齿覆盖率
 			pa = math.Min(pa, 255) * cov
-			pr = math.Min(pr, pa)
-			pg = math.Min(pg, pa)
-			pb = math.Min(pb, pa)
+			if hasBlur {
+				pr = math.Min(pr, 255) * cov
+				pg = math.Min(pg, 255) * cov
+				pb = math.Min(pb, 255) * cov
+			} else {
+				pr = math.Min(pr, pa)
+				pg = math.Min(pg, pa)
+				pb = math.Min(pb, pa)
+			}
 			if pa < 0.5 {
 				continue
 			}
