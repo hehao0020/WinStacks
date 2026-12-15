@@ -287,3 +287,95 @@ func TestQuickLaunchInsertAndReorder(t *testing.T) {
 		}
 	}
 }
+
+func TestMappedDirsAtomicConfigRenameAndPreview(t *testing.T) {
+	tmp := t.TempDir()
+	desktopDir = filepath.Join(tmp, "Desktop")
+	publicDesktopDir = ""
+	dataDir = filepath.Join(tmp, "Data")
+	cfgPath = filepath.Join(dataDir, "config.json")
+	os.MkdirAll(desktopDir, 0o755)
+	os.MkdirAll(dataDir, 0o755)
+	cfg = defaultConfig()
+
+	// 1. 映射外部硬盘目录（不搬原文件，取消映射也保留原文件）
+	extDir := filepath.Join(tmp, "WorkProjects")
+	os.MkdirAll(extDir, 0o755)
+	note := filepath.Join(extDir, "hello.md")
+	os.WriteFile(note, []byte("# 标题\n这是测试文本内容\n"), 0o644)
+
+	if !addMappedDir(extDir) {
+		t.Fatalf("addMappedDir 失败")
+	}
+	foundMapped := false
+	for _, s := range visible {
+		if s.Mapped && s.Dir == extDir && len(s.Items) == 1 {
+			foundMapped = true
+		}
+	}
+	if !foundMapped {
+		t.Fatalf("映射目录未出现在 visible 叠放中")
+	}
+
+	// 2. 内置文本空格快速预览
+	pd := buildPreviewData(note)
+	if pd == nil || pd.kind != previewText || len(pd.lines) < 2 {
+		t.Fatalf("文本快速预览解析失败: %+v", pd)
+	}
+
+	// 3. 安全重命名并验证非法文件名拦截
+	if _, err := renamePath(note, "bad/name.md"); err == nil {
+		t.Fatalf("应拒绝含斜杠的非法文件名")
+	}
+	newNote, err := renamePath(note, "renamed.md")
+	if err != nil || !exists(newNote) || exists(note) {
+		t.Fatalf("安全重命名失败: new=%q err=%v", newNote, err)
+	}
+
+	// 4. 原子配置落盘 + 损坏主文件自动从 .bak 恢复
+	cfg.ViewMode = "list"
+	saveConfig() // 首次写 config.json
+	cfg.LabelMode = "never"
+	saveConfig() // 第二次写触发生成 .bak（含 ViewMode=list）
+	os.WriteFile(cfgPath, []byte("{corrupted json"), 0o644)
+	if !loadConfig() || cfg.ViewMode != "list" {
+		t.Fatalf("主配置损坏时未能从 .bak 自动恢复: ViewMode=%q", cfg.ViewMode)
+	}
+
+	// 5. 取消映射后原目录与原文件完好无损
+	removeMappedDir(extDir)
+	if !exists(newNote) {
+		t.Fatalf("取消映射不应删除硬盘原文件")
+	}
+
+	// 6. 框选多选命中与收集路径测试
+	items := []*StackItem{
+		{Path: `C:\tmp\a.png`, Name: "a.png"},
+		{Path: `C:\tmp\b.png`, Name: "b.png"},
+		{Path: `C:\tmp\c.png`, Name: "c.png"},
+	}
+	g := popupGeom{cols: 4, rows: 1, visRows: 1, cellW: 108, cellH: 122, header: 54, pad: 16, w: 472, h: 192}
+	cfg.ViewMode = "grid"
+	sel := updateMarqueeSelection(items, g, 0, marqueeRect(10, 60, 210, 170), nil)
+	got := collectSelectedPaths(items, sel, -1)
+	if len(got) != 2 || got[0] != items[0].Path || got[1] != items[1].Path {
+		t.Fatalf("框选多选结果不符: got=%v", got)
+	}
+
+	// 7. 面板新建文件夹与拖入文件归档（含防套娃保护）
+	targetDir := filepath.Join(tmp, "DropTarget")
+	os.MkdirAll(targetDir, 0o755)
+	newSub, err := createNewFolderIn(targetDir)
+	if err != nil || !isDirPath(newSub) {
+		t.Fatalf("createNewFolderIn 失败: %v", err)
+	}
+	dropSrc := filepath.Join(tmp, "incoming.txt")
+	os.WriteFile(dropSrc, []byte("ok"), 0o644)
+	// 拖入正常文件应成功移入，拖入父目录自身应被跳过防套娃
+	if moved := importDroppedFilesToDir(newSub, []string{dropSrc, targetDir}); moved != 1 {
+		t.Fatalf("importDroppedFilesToDir 计数异常: got=%d want=1", moved)
+	}
+	if !exists(filepath.Join(newSub, "incoming.txt")) || exists(dropSrc) {
+		t.Fatalf("拖入文件未正确移入目标子文件夹")
+	}
+}

@@ -108,14 +108,21 @@ func requestThumbs(reqs []thumbReq) {
 	go fetchThumbsViaWorker(todo)
 }
 
+func stackCoverItem(st *Stack) StackItem {
+	if len(st.Items) > 0 {
+		return st.Items[0]
+	}
+	return StackItem{Path: st.Dir, Name: st.Name, IsDir: true}
+}
+
 func requestPanelThumbs() {
-	// 统一用 62px 高清源图，与展开面板共用缓存且 Dock 放大到 1.44x 时 1:1 清晰不糊
+	// 统一用 62px 高清源图，与展开面板共用缓存且 Dock 放大到 1.54x 时 1:1 清晰不糊
 	sz := sc(62)
 	reqs := make([]thumbReq, 0, len(visible)+len(quickItems))
 	for _, st := range visible {
-		if len(st.Items) > 0 {
-			it := &st.Items[0]
-			reqs = append(reqs, thumbReq{key: thumbKey(it, sz), path: it.Path, size: sz})
+		it := stackCoverItem(st)
+		if it.Path != "" {
+			reqs = append(reqs, thumbReq{key: thumbKey(&it, sz), path: it.Path, size: sz})
 		}
 	}
 	for i := range quickItems {
@@ -287,8 +294,9 @@ func trimThumbCache(maxEntries int) {
 	keep := map[string]bool{}
 	sz := sc(62)
 	for _, s := range visible {
-		if len(s.Items) > 0 {
-			keep[thumbKey(&s.Items[0], sz)] = true
+		it := stackCoverItem(s)
+		if it.Path != "" {
+			keep[thumbKey(&it, sz)] = true
 		}
 	}
 	for i := range quickItems {
@@ -549,23 +557,62 @@ func ensureOLE() {
 }
 
 func startDrag(path string) {
-	ensureOLE()
-	var item uintptr
-	hr, _, _ := pSHCreateItemFromParsingName.Call(uintptr(unsafe.Pointer(u16(path))), 0,
-		uintptr(unsafe.Pointer(&iidIShellItem)), uintptr(unsafe.Pointer(&item)))
-	if hr != 0 || item == 0 {
+	startDragFiles([]string{path})
+}
+
+// startDragFiles 支持单文件及多选批量文件原生 OLE 拖出（可直接多图一起拖进 GitHub/微信/桌面）。
+func startDragFiles(paths []string) {
+	if len(paths) == 0 {
 		return
 	}
+	ensureOLE()
 	var dobj uintptr
-	hr, _, _ = syscall.SyscallN(vtable(item)[3], item, 0,
-		uintptr(unsafe.Pointer(&bhidDataObject)), uintptr(unsafe.Pointer(&iidIDataObject)), uintptr(unsafe.Pointer(&dobj)))
-	comRelease(item)
-	if hr != 0 || dobj == 0 {
-		return
+	if len(paths) == 1 {
+		var item uintptr
+		hr, _, _ := pSHCreateItemFromParsingName.Call(uintptr(unsafe.Pointer(u16(paths[0]))), 0,
+			uintptr(unsafe.Pointer(&iidIShellItem)), uintptr(unsafe.Pointer(&item)))
+		if hr != 0 || item == 0 {
+			return
+		}
+		hr, _, _ = syscall.SyscallN(vtable(item)[3], item, 0,
+			uintptr(unsafe.Pointer(&bhidDataObject)), uintptr(unsafe.Pointer(&iidIDataObject)), uintptr(unsafe.Pointer(&dobj)))
+		comRelease(item)
+		if hr != 0 || dobj == 0 {
+			return
+		}
+	} else {
+		pidls := make([]uintptr, 0, len(paths))
+		for _, p := range paths {
+			pidl, _, _ := pILCreateFromPathW.Call(uintptr(unsafe.Pointer(u16(p))))
+			if pidl != 0 {
+				pidls = append(pidls, pidl)
+			}
+		}
+		defer func() {
+			for _, pidl := range pidls {
+				pILFree.Call(pidl)
+			}
+		}()
+		if len(pidls) == 0 {
+			return
+		}
+		var arr uintptr
+		hr, _, _ := pSHCreateShellItemArrayFromIDLists.Call(uintptr(len(pidls)), uintptr(unsafe.Pointer(&pidls[0])), uintptr(unsafe.Pointer(&arr)))
+		if hr != 0 || arr == 0 {
+			return
+		}
+		hr, _, _ = syscall.SyscallN(vtable(arr)[3], arr, 0,
+			uintptr(unsafe.Pointer(&bhidDataObject)), uintptr(unsafe.Pointer(&iidIDataObject)), uintptr(unsafe.Pointer(&dobj)))
+		comRelease(arr)
+		if hr != 0 || dobj == 0 {
+			return
+		}
 	}
 	hidePopup()
-	recentDragName = baseName(path)
-	recentDragTime = time.Now()
+	if len(paths) == 1 {
+		recentDragName = baseName(paths[0])
+		recentDragTime = time.Now()
+	}
 	var effect uint32
 	pDoDragDrop.Call(dobj, uintptr(unsafe.Pointer(&dropSourceObject)), 1|2|4, uintptr(unsafe.Pointer(&effect)))
 	comRelease(dobj)

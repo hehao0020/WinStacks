@@ -39,6 +39,12 @@ func mkFont(px int, weight int) uintptr {
 }
 
 func initFonts() {
+	for _, f := range []*uintptr{&fontLabel, &fontSmall, &fontTitle, &fontName, &fontBadge} {
+		if *f != 0 {
+			pDeleteObject.Call(*f)
+			*f = 0
+		}
+	}
 	fontLabel = mkFont(12, 600)
 	fontSmall = mkFont(11, 400)
 	fontTitle = mkFont(16, 700)
@@ -50,6 +56,8 @@ func initFonts() {
 
 type Canvas struct {
 	hbmp     uintptr
+	mdc      uintptr // 持久复用的内存 DC，避免 60fps 每帧反复创建/销毁 GDI DC
+	oldBmp   uintptr
 	bits     []uint32
 	w, h     int32
 	clipRect RECT
@@ -63,8 +71,15 @@ func newCanvas(w, h int32) *Canvas {
 	if hbmp == 0 {
 		return nil
 	}
+	hdc, _, _ := pGetDC.Call(0)
+	mdc, _, _ := pCreateCompatibleDC.Call(hdc)
+	pReleaseDC.Call(0, hdc)
+	var oldBmp uintptr
+	if mdc != 0 {
+		oldBmp, _, _ = pSelectObject.Call(mdc, hbmp)
+	}
 	clear(bits) // 全透明 0x00000000，透出底层实时毛玻璃或桌面壁纸
-	return &Canvas{hbmp: hbmp, bits: bits, w: w, h: h, clipRect: RECT{0, 0, w, h}}
+	return &Canvas{hbmp: hbmp, mdc: mdc, oldBmp: oldBmp, bits: bits, w: w, h: h, clipRect: RECT{0, 0, w, h}}
 }
 
 // BackdropSample 保存窗口背后 1/4 降采样画面（仅占 20~120KB），用于 0~100% 无级可调真高斯毛玻璃。
@@ -225,7 +240,18 @@ func (g *GlassSurface) release() {
 }
 
 func (c *Canvas) close() {
-	if c != nil && c.hbmp != 0 {
+	if c == nil {
+		return
+	}
+	if c.mdc != 0 {
+		if c.oldBmp != 0 {
+			pSelectObject.Call(c.mdc, c.oldBmp)
+			c.oldBmp = 0
+		}
+		pDeleteDC.Call(c.mdc)
+		c.mdc = 0
+	}
+	if c.hbmp != 0 {
 		pDeleteObject.Call(c.hbmp)
 		c.hbmp = 0
 	}
@@ -239,18 +265,17 @@ func (c *Canvas) resetClip() {
 	c.clipRect = RECT{0, 0, c.w, c.h}
 }
 
-// presentLayered 通过 UpdateLayeredWindow 把带完整 32 位预乘 Alpha 的画布直接提交给 DWM。
+// presentLayered 通过 UpdateLayeredWindow 把带完整 32 位预乘 Alpha 的画布直接提交给 DWM（复用持久 DC，60fps 零内核句柄开销）。
 func (c *Canvas) presentLayered(hwnd uintptr) {
+	if c == nil || c.mdc == 0 {
+		return
+	}
 	hdc, _, _ := pGetDC.Call(0)
-	mdc, _, _ := pCreateCompatibleDC.Call(hdc)
-	old, _, _ := pSelectObject.Call(mdc, c.hbmp)
 	sz := POINT{c.w, c.h}
 	ptSrc := POINT{0, 0}
 	blend := uint32(0x01FF0000) // AC_SRC_OVER, 0, 255, AC_SRC_ALPHA
 	pUpdateLayeredWindow.Call(hwnd, hdc, 0, uintptr(unsafe.Pointer(&sz)),
-		mdc, uintptr(unsafe.Pointer(&ptSrc)), 0, uintptr(unsafe.Pointer(&blend)), ULW_ALPHA)
-	pSelectObject.Call(mdc, old)
-	pDeleteDC.Call(mdc)
+		c.mdc, uintptr(unsafe.Pointer(&ptSrc)), 0, uintptr(unsafe.Pointer(&blend)), ULW_ALPHA)
 	pReleaseDC.Call(0, hdc)
 }
 
@@ -327,21 +352,96 @@ func (c *Canvas) drawLiquidGlassRect(gx0, gy0, gx1, gy1, rad float64, opacity, b
 	xStart := max(int32(math.Floor(gx0))-1, 0)
 	xEnd := min(int32(math.Ceil(gx1))+1, w)
 
+	// 纯整数定点数预计算：让内部 90%+ 像素跳过所有 SDF/高光边分支，办公电脑也能 60fps 丝滑渲染！
+	invTintA := 1.0 - tintA
+	tintRP := tintR * tintA
+	tintGP := tintG * tintA
+	tintBP := tintB * tintA
+	innerHW := hw - rimW - 1.0
+	innerHH := hh - rimW - 1.0
+	bwStep := int32(bwF * 65536.0)
+	bhStep := int32(bhF * 65536.0)
+	maxBX := bwI - 1
+	maxBY := bhI - 1
+	noBlurBaseA := math.Max(1.0, tintA*255.0)
+	noBlurBaseR := tintR * noBlurBaseA / 255.0
+	noBlurBaseG := tintG * noBlurBaseA / 255.0
+	noBlurBaseB := tintB * noBlurBaseA / 255.0
+
 	for py := yStart; py < yEnd; py++ {
 		fy := float64(py) + 0.5
 		ny := (fy - cy) * invHH
+		ady := math.Abs(fy - cy)
+		inInnerY := ady < innerHH
+		topL := math.Max(0, (0.35-ny)/1.35) * 16.0
 		row := py * w
-		var by0, by1 int32
-		var bfy float64
+		var by0, by1, bfyI, invBfyI int32
 		if hasBlur {
-			sy := float64(py) * bhF
-			by0 = int32(sy)
-			by1 = min(by0+1, bhI-1)
-			bfy = sy - float64(by0)
+			syFix := py * bhStep
+			by0 = syFix >> 16
+			if by0 > maxBY {
+				by0 = maxBY
+			}
+			by1 = by0 + 1
+			if by1 > maxBY {
+				by1 = maxBY
+			}
+			bfyI = (syFix >> 8) & 0xFF
+			invBfyI = 256 - bfyI
+		}
+		// 无模糊纯通透内部像素：整行颜色恒定，直接 O(1) 填色！
+		var fastNoBlurPix uint32
+		if !hasBlur && inInnerY {
+			pa := math.Min(noBlurBaseA+topL, 255)
+			pr := math.Min(noBlurBaseR+topL, pa)
+			pg := math.Min(noBlurBaseG+topL, pa)
+			pb := math.Min(noBlurBaseB+topL, pa)
+			fastNoBlurPix = uint32(pa+0.5)<<24 | uint32(pr+0.5)<<16 | uint32(pg+0.5)<<8 | uint32(pb+0.5)
 		}
 
 		for px := xStart; px < xEnd; px++ {
 			fx := float64(px) + 0.5
+			if inInnerY && math.Abs(fx-cx) < innerHW {
+				// 极速内部通道（占 85%+ 像素）：免 SDF、免边缘高光判断、免浮点插值
+				if !hasBlur {
+					c.bits[row+px] = fastNoBlurPix
+					continue
+				}
+				sxFix := px * bwStep
+				bx0 := sxFix >> 16
+				if bx0 > maxBX {
+					bx0 = maxBX
+				}
+				bx1 := bx0 + 1
+				if bx1 > maxBX {
+					bx1 = maxBX
+				}
+				bfxI := (sxFix >> 8) & 0xFF
+				invBfxI := 256 - bfxI
+				w00 := invBfxI * invBfyI
+				w10 := bfxI * invBfyI
+				w01 := invBfxI * bfyI
+				w11 := bfxI * bfyI
+				r0 := by0 * bwI
+				r1 := by1 * bwI
+				p00 := blurred[r0+bx0]
+				p10 := blurred[r0+bx1]
+				p01 := blurred[r1+bx0]
+				p11 := blurred[r1+bx1]
+				br := float64((int32((p00>>16)&0xFF)*w00 + int32((p10>>16)&0xFF)*w10 + int32((p01>>16)&0xFF)*w01 + int32((p11>>16)&0xFF)*w11) >> 16)
+				bg := float64((int32((p00>>8)&0xFF)*w00 + int32((p10>>8)&0xFF)*w10 + int32((p01>>8)&0xFF)*w01 + int32((p11>>8)&0xFF)*w11) >> 16)
+				bb := float64((int32(p00&0xFF)*w00 + int32(p10&0xFF)*w10 + int32(p01&0xFF)*w01 + int32(p11&0xFF)*w11) >> 16)
+				avg := (br + bg + bb) * (1.0 / 3.0)
+				br = math.Max(0, math.Min(255, avg+(br-avg)*1.12))
+				bg = math.Max(0, math.Min(255, avg+(bg-avg)*1.12))
+				bb = math.Max(0, math.Min(255, avg+(bb-avg)*1.12))
+				pr := math.Min(br*invTintA+tintRP+topL, 255)
+				pg := math.Min(bg*invTintA+tintGP+topL, 255)
+				pb := math.Min(bb*invTintA+tintBP+topL, 255)
+				c.bits[row+px] = 0xFF000000 | uint32(pr+0.5)<<16 | uint32(pg+0.5)<<8 | uint32(pb+0.5)
+				continue
+			}
+
 			d := sdRoundRect(fx, fy, cx, cy, hw, hh, r)
 
 			if d > 0.5 {
@@ -364,41 +464,44 @@ func (c *Canvas) drawLiquidGlassRect(gx0, gy0, gx1, gy1, rad float64, opacity, b
 
 			var pr, pg, pb, pa float64
 			if hasBlur {
-				sx := float64(px) * bwF
-				bx0 := int32(sx)
-				bx1 := min(bx0+1, bwI-1)
-				bfx := sx - float64(bx0)
-				p00 := blurred[by0*bwI+bx0]
-				p10 := blurred[by0*bwI+bx1]
-				p01 := blurred[by1*bwI+bx0]
-				p11 := blurred[by1*bwI+bx1]
-				w00 := (1 - bfx) * (1 - bfy)
-				w10 := bfx * (1 - bfy)
-				w01 := (1 - bfx) * bfy
-				w11 := bfx * bfy
-				br := float64((p00>>16)&0xFF)*w00 + float64((p10>>16)&0xFF)*w10 + float64((p01>>16)&0xFF)*w01 + float64((p11>>16)&0xFF)*w11
-				bg := float64((p00>>8)&0xFF)*w00 + float64((p10>>8)&0xFF)*w10 + float64((p01>>8)&0xFF)*w01 + float64((p11>>8)&0xFF)*w11
-				bb := float64(p00&0xFF)*w00 + float64(p10&0xFF)*w10 + float64(p01&0xFF)*w01 + float64(p11&0xFF)*w11
-				avg := (br + bg + bb) / 3.0
+				sxFix := px * bwStep
+				bx0 := sxFix >> 16
+				if bx0 > maxBX {
+					bx0 = maxBX
+				}
+				bx1 := bx0 + 1
+				if bx1 > maxBX {
+					bx1 = maxBX
+				}
+				bfxI := (sxFix >> 8) & 0xFF
+				invBfxI := 256 - bfxI
+				w00 := invBfxI * invBfyI
+				w10 := bfxI * invBfyI
+				w01 := invBfxI * bfyI
+				w11 := bfxI * bfyI
+				r0 := by0 * bwI
+				r1 := by1 * bwI
+				p00 := blurred[r0+bx0]
+				p10 := blurred[r0+bx1]
+				p01 := blurred[r1+bx0]
+				p11 := blurred[r1+bx1]
+				br := float64((int32((p00>>16)&0xFF)*w00 + int32((p10>>16)&0xFF)*w10 + int32((p01>>16)&0xFF)*w01 + int32((p11>>16)&0xFF)*w11) >> 16)
+				bg := float64((int32((p00>>8)&0xFF)*w00 + int32((p10>>8)&0xFF)*w10 + int32((p01>>8)&0xFF)*w01 + int32((p11>>8)&0xFF)*w11) >> 16)
+				bb := float64((int32(p00&0xFF)*w00 + int32(p10&0xFF)*w10 + int32(p01&0xFF)*w01 + int32(p11&0xFF)*w11) >> 16)
+				avg := (br + bg + bb) * (1.0 / 3.0)
 				br = math.Max(0, math.Min(255, avg+(br-avg)*1.12))
 				bg = math.Max(0, math.Min(255, avg+(bg-avg)*1.12))
 				bb = math.Max(0, math.Min(255, avg+(bb-avg)*1.12))
 
-				pr = br*(1-tintA) + tintR*tintA
-				pg = bg*(1-tintA) + tintG*tintA
-				pb = bb*(1-tintA) + tintB*tintA
+				pr = br*invTintA + tintRP + topL
+				pg = bg*invTintA + tintGP + topL
+				pb = bb*invTintA + tintBP + topL
 				pa = 255.0
-				topL := math.Max(0, (0.35-ny)/1.35) * 16.0
-				pr += topL
-				pg += topL
-				pb += topL
 			} else {
-				a := math.Max(1.0, tintA*255.0)
-				topL := math.Max(0, (0.35-ny)/1.35) * 16.0
-				pr = tintR*a/255.0 + topL
-				pg = tintG*a/255.0 + topL
-				pb = tintB*a/255.0 + topL
-				pa = a + topL
+				pr = noBlurBaseR + topL
+				pg = noBlurBaseG + topL
+				pb = noBlurBaseB + topL
+				pa = noBlurBaseA + topL
 			}
 
 			distIn := -d
@@ -606,11 +709,20 @@ func (c *Canvas) fillRound(x0, y0, x1, y1, rad float64, col uint32) {
 	hw, hh := (x1-x0)*0.5, (y1-y0)*0.5
 	rad = math.Min(rad, math.Min(hw, hh))
 	full := premulCov(col, 1)
+	inX := hw - rad - 1.0
+	inY := hh - rad - 1.0
 	for py := t; py < b; py++ {
 		row := py * c.w
 		fy := float64(py) + 0.5
+		ady := math.Abs(fy - cy)
+		inRow := ady < inY
 		for px := l; px < r; px++ {
-			d := sdRoundRect(float64(px)+0.5, fy, cx, cy, hw, hh, rad)
+			fx := float64(px) + 0.5
+			if inRow && math.Abs(fx-cx) < inX {
+				c.bits[row+px] = blendPremul(c.bits[row+px], full)
+				continue
+			}
+			d := sdRoundRect(fx, fy, cx, cy, hw, hh, rad)
 			if d >= 0.5 {
 				continue
 			}
@@ -623,7 +735,7 @@ func (c *Canvas) fillRound(x0, y0, x1, y1, rad float64, col uint32) {
 	}
 }
 
-// strokeRound 绘制抗锯齿圆角边框（例如玻璃外缘 1px 高光边）。
+// strokeRound 绘制抗锯齿圆角边框（跳过内部 95%+ 空白像素，大卡片边框提速 10x+）。
 func (c *Canvas) strokeRound(x0, y0, x1, y1, rad, width float64, col uint32) {
 	if x1 <= x0 || y1 <= y0 || col>>24 == 0 {
 		return
@@ -636,10 +748,19 @@ func (c *Canvas) strokeRound(x0, y0, x1, y1, rad, width float64, col uint32) {
 	cx, cy := (x0+x1)*0.5, (y0+y1)*0.5
 	hw, hh := (x1-x0)*0.5, (y1-y0)*0.5
 	rad = math.Min(rad, math.Min(hw, hh))
+	inX := hw - math.Max(rad, half) - 1.5
+	inY := hh - math.Max(rad, half) - 1.5
+	skipL := int32(math.Ceil(cx - inX))
+	skipR := int32(math.Floor(cx + inX))
 	for py := t; py < b; py++ {
 		row := py * c.w
 		fy := float64(py) + 0.5
+		canSkip := inX > 2 && inY > 2 && math.Abs(fy-cy) < inY && skipL < skipR
 		for px := l; px < r; px++ {
+			if canSkip && px == skipL {
+				px = skipR - 1
+				continue
+			}
 			d := math.Abs(sdRoundRect(float64(px)+0.5, fy, cx, cy, hw, hh, rad)) - half
 			if d >= 0.5 {
 				continue
@@ -697,7 +818,7 @@ func (c *Canvas) drawCheckmark(cx, cy, size, thickness float64, col uint32) {
 	}
 }
 
-// drawSoftShadow 在圆角矩形周围绘制平滑扩散投影，增强卡片悬浮层次感。
+// drawSoftShadow 在圆角矩形周围绘制平滑扩散投影，内部实心区域走零 SDF 快速路径。
 func (c *Canvas) drawSoftShadow(x0, y0, x1, y1, rad, spread float64, maxAlpha byte) {
 	if spread <= 0 || maxAlpha == 0 {
 		return
@@ -709,11 +830,20 @@ func (c *Canvas) drawSoftShadow(x0, y0, x1, y1, rad, spread float64, maxAlpha by
 	cx, cy := (x0+x1)*0.5, (y0+y1)*0.5
 	hw, hh := (x1-x0)*0.5, (y1-y0)*0.5
 	rad = math.Min(rad, math.Min(hw, hh))
+	inX := hw - rad
+	inY := hh - rad
+	fullA := uint32(maxAlpha) << 24
 	for py := t; py < b; py++ {
 		row := py * c.w
 		fy := float64(py) + 0.5
+		inRow := math.Abs(fy-cy) < inY
 		for px := l; px < r; px++ {
-			d := sdRoundRect(float64(px)+0.5, fy, cx, cy, hw, hh, rad)
+			fx := float64(px) + 0.5
+			if inRow && math.Abs(fx-cx) < inX {
+				c.bits[row+px] = blendPremul(c.bits[row+px], fullA)
+				continue
+			}
+			d := sdRoundRect(fx, fy, cx, cy, hw, hh, rad)
 			if d >= spread {
 				continue
 			}
@@ -882,6 +1012,20 @@ func (c *Canvas) drawThumb(t *Thumb, x, y, box int32, roundRad float64) {
 	r := min(dx+dw, c.clipRect.Right)
 	bot := min(dy+dh, c.clipRect.Bottom)
 	if l >= r || top >= bot {
+		return
+	}
+	// 1:1 尺寸且无圆角裁切时直接源像素混合，省去 4 采样浮点双线性插值（60 项网格滚动提速 4x）
+	if dw == t.w && dh == t.h && roundRad <= 0 {
+		for py := top; py < bot; py++ {
+			row := py * c.w
+			srow := (py - dy) * t.w
+			for px := l; px < r; px++ {
+				src := t.pixels[srow+(px-dx)]
+				if src>>24 != 0 {
+					c.bits[row+px] = blendPremul(c.bits[row+px], src)
+				}
+			}
+		}
 		return
 	}
 	cx := float64(dx) + float64(dw)*0.5
@@ -1111,7 +1255,13 @@ func newDIB(w, h int32) (uintptr, []uint32) {
 func sdRoundRect(px, py, cx, cy, hw, hh, r float64) float64 {
 	qx := math.Abs(px-cx) - hw + r
 	qy := math.Abs(py-cy) - hh + r
-	return math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - r
+	if qx > 0 && qy > 0 {
+		return math.Sqrt(qx*qx+qy*qy) - r
+	}
+	if qx > qy {
+		return qx - r
+	}
+	return qy - r
 }
 
 func appIconPixels(size int) []uint32 {

@@ -25,7 +25,6 @@ var (
 	popupBackdrop      *BackdropSample // 打开前抓一帧 1/4 降采样背景，关面板即释放(0 后台内存)
 	popupStack         *Stack
 	popupCurDir        string      // 当前浏览目录
-	popupDirStack      []string    // 上一级目录栈
 	popupActiveDir     string      // 当前正在右侧分栏展示的文件夹路径
 	popupTransitioning bool        // 内部隐藏抓背景/切换叠放/弹出分栏期间阻止 WM_ACTIVATE 误触发 hidePopup
 	popupMenuOpen      bool        // 右键菜单弹出期间防止误触发失焦关闭
@@ -37,17 +36,33 @@ var (
 	popupScroll        float64
 	popupTarget        float64
 	popupAnimOn        bool
-	popupHover         = -1 // >=0 网格项; -2 打开文件夹; -3 排序; -4 清除搜索; -5 搜索框; -6 返回上一级
+	popupHover         = -1 // >=0 网格/列表项; -2 打开文件夹; -3 排序; -4 清除搜索; -5 搜索框; -7 切换视图; -8 重命名确认; -9 重命名取消
 	popupSelected      = -1
 	popupTracking      bool
 	popupDown          = -1
 	popupDownX         int32
 	popupDownY         int32
+	popupMulti         map[string]bool // 多选路径集合（小写 key）
+	popupSelectMode    bool            // 显式「多选模式」开关：单手点选挑文件，无需按住 Ctrl
+	popupBoxActive     bool            // 正在空白处拖动蓝色半透明框选框
+	popupBoxX0         int32
+	popupBoxY0         int32
+	popupBoxX1         int32
+	popupBoxY1         int32
+	popupBoxBase       map[string]bool
 	popupLinkRect      RECT
 	popupSortRect      RECT
+	popupViewRect      RECT
+	popupSelBtnRect    RECT
+	popupSelAllRect    RECT
+	popupSelCopyRect   RECT
+	popupSelDelRect    RECT
 	popupSearchRect    RECT
 	popupClearRect     RECT
-	popupBackRect      RECT
+	popupRenOkRect     RECT
+	popupRenCancelRect RECT
+	popupRenamePath    string
+	popupRenameText    string
 	lastPopupClose     time.Time
 	lastPopupClosed    *Stack
 )
@@ -63,9 +78,6 @@ func isDirPath(p string) bool {
 }
 
 func popupTitleText() string {
-	if len(popupDirStack) > 0 && popupCurDir != "" {
-		return filepath.Base(popupCurDir)
-	}
 	if popupStack != nil {
 		return popupStack.Name
 	}
@@ -74,7 +86,7 @@ func popupTitleText() string {
 
 func geometry() popupGeom {
 	total := int32(len(popupRawItems))
-	if popupStack != nil && len(popupDirStack) == 0 {
+	if popupStack != nil {
 		total = int32(len(popupStack.Items))
 	}
 	shown := int32(len(popupItems))
@@ -86,15 +98,114 @@ func geometry() popupGeom {
 		g.cols = 4
 	}
 	g.rows = max((shown+g.cols-1)/g.cols, 1)
-	maxVis := max(min((max(total, 1)+g.cols-1)/g.cols, 4), 1)
-	if len(popupDirStack) > 0 {
-		// 钻进子文件夹时保持稳重舒展的视口高度，不剧烈跳变
-		maxVis = max(min(g.rows, 4), 2)
-	}
-	g.visRows = maxVis
+	g.visRows = max(min((max(total, 1)+g.cols-1)/g.cols, 4), 1)
 	g.w = g.pad*2 + g.cols*g.cellW + sc(8)
 	g.h = g.header + g.visRows*g.cellH + g.pad
 	return g
+}
+
+// ---------- 框选多选与真实文件复制通用工具（左侧主面板与右侧分栏共享） ----------
+
+func rectsIntersect(a, b RECT) bool {
+	return a.Left < b.Right && a.Right > b.Left && a.Top < b.Bottom && a.Bottom > b.Top
+}
+
+func marqueeRect(x0, y0, x1, y1 int32) RECT {
+	return RECT{min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)}
+}
+
+func cloneSelMap(m map[string]bool) map[string]bool {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(m))
+	for k, v := range m {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+func itemScreenRect(i int, g popupGeom, scroll float64) RECT {
+	scrollI := int32(scroll + 0.5)
+	if isListView() {
+		rh := popupListRowH()
+		y := g.header + int32(i)*rh - scrollI
+		return RECT{g.pad, y + sc(2), g.w - g.pad - sc(4), y + rh - sc(2)}
+	}
+	row, col := int32(i)/g.cols, int32(i)%g.cols
+	x := g.pad + col*g.cellW
+	y := g.header + row*g.cellH - scrollI
+	return RECT{x + sc(4), y + sc(4), x + g.cellW - sc(4), y + g.cellH - sc(2)}
+}
+
+func updateMarqueeSelection(items []*StackItem, g popupGeom, scroll float64, box RECT, base map[string]bool) map[string]bool {
+	sel := cloneSelMap(base)
+	for i, it := range items {
+		r := itemScreenRect(i, g, scroll)
+		if rectsIntersect(box, r) {
+			if sel == nil {
+				sel = map[string]bool{}
+			}
+			sel[strings.ToLower(it.Path)] = true
+		}
+	}
+	return sel
+}
+
+func collectSelectedPaths(items []*StackItem, multi map[string]bool, fallbackIdx int) []string {
+	if len(multi) > 0 {
+		out := make([]string, 0, len(multi))
+		for _, it := range items {
+			if multi[strings.ToLower(it.Path)] {
+				out = append(out, it.Path)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if fallbackIdx >= 0 && fallbackIdx < len(items) {
+		return []string{items[fallbackIdx].Path}
+	}
+	return nil
+}
+
+func copySelectionWithNotify(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	if copyFilesToClipboard(paths) {
+		if len(paths) == 1 {
+			notify("已复制文件", "「"+filepath.Base(paths[0])+"」已复制到剪贴板，可直接 Ctrl+V 粘贴/上传到 GitHub 或微信。")
+		} else {
+			notify("已批量复制文件", fmt.Sprintf("已复制 %d 个文件到剪贴板，可直接 Ctrl+V 粘贴/上传到 GitHub 或微信。", len(paths)))
+		}
+	}
+}
+
+func drawSelectionBox(cv *Canvas, x0, y0, x1, y1 int32) {
+	r := marqueeRect(x0, y0, x1, y1)
+	if r.Right-r.Left < 2 && r.Bottom-r.Top < 2 {
+		return
+	}
+	rad := float64(sc(6))
+	cv.fillRound(float64(r.Left), float64(r.Top), float64(r.Right), float64(r.Bottom), rad, argb(48, 72, 162, 255))
+	cv.strokeRound(float64(r.Left)+0.5, float64(r.Top)+0.5, float64(r.Right)-0.5, float64(r.Bottom)-0.5, rad, 1.2, argb(215, 118, 195, 255))
+}
+
+func drawMultiCheckBadge(cv *Canvas, cx, cy float64) {
+	r := float64(sc(8))
+	cv.fillCircle(cx, cy, r, colBlueOn)
+	cv.strokeRound(cx-r+0.5, cy-r+0.5, cx+r-0.5, cy+r-0.5, r, 1.0, argb(220, 255, 255, 255))
+	cv.drawCheckmark(cx, cy, float64(sc(9)), 1.6, colTextWhite)
+}
+
+func drawUncheckedBadge(cv *Canvas, cx, cy float64) {
+	r := float64(sc(8))
+	cv.fillCircle(cx, cy, r, argb(48, 20, 26, 36))
+	cv.strokeRound(cx-r+0.5, cy-r+0.5, cx+r-0.5, cy+r-0.5, r, 1.2, argb(165, 255, 255, 255))
 }
 
 func rebuildPopupItems() {
@@ -125,12 +236,21 @@ func rebuildPopupItems() {
 	}
 }
 
+func popupListRowH() int32 { return sc(38) }
+
 func maxScroll() float64 {
 	g := geometry()
-	if g.rows <= g.visRows {
+	viewH := float64(g.visRows * g.cellH)
+	var contentH float64
+	if isListView() {
+		contentH = float64(int32(len(popupItems)) * popupListRowH())
+	} else {
+		contentH = float64(g.rows * g.cellH)
+	}
+	if contentH <= viewH {
 		return 0
 	}
-	return float64((g.rows - g.visRows) * g.cellH)
+	return contentH - viewH
 }
 
 func requestVisiblePopupThumbs() {
@@ -139,10 +259,19 @@ func requestVisiblePopupThumbs() {
 	}
 	g := geometry()
 	T := sc(62)
-	startRow := max(int32(popupTarget)/g.cellH-1, 0)
-	endRow := min(startRow+g.visRows+3, g.rows)
-	startIdx := int(startRow * g.cols)
-	endIdx := min(int(endRow*g.cols), len(popupItems))
+	var startIdx, endIdx int
+	if isListView() {
+		rh := popupListRowH()
+		vis := (g.visRows*g.cellH)/rh + 4
+		sr := max(int32(popupTarget)/rh-1, 0)
+		startIdx = int(sr)
+		endIdx = min(int(sr+vis), len(popupItems))
+	} else {
+		startRow := max(int32(popupTarget)/g.cellH-1, 0)
+		endRow := min(startRow+g.visRows+3, g.rows)
+		startIdx = int(startRow * g.cols)
+		endIdx = min(int(endRow*g.cols), len(popupItems))
+	}
 	reqs := make([]thumbReq, 0, min(len(popupItems), 80))
 	for i := startIdx; i < endIdx; i++ {
 		it := popupItems[i]
@@ -160,9 +289,10 @@ func requestVisiblePopupThumbs() {
 
 func createPopup() {
 	cls := registerClass("WinStacksPopup", 0, popupProc)
-	popupHwnd, _, _ = pCreateWindowExW.Call(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,
+	popupHwnd, _, _ = pCreateWindowExW.Call(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED|WS_EX_ACCEPTFILES,
 		uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(u16("叠放"))),
 		WS_POPUP, 0, 0, 10, 10, 0, 0, hInstance, 0)
+	pDragAcceptFiles.Call(popupHwnd, 1)
 	applyPopupTheme()
 	createSide()
 }
@@ -257,10 +387,19 @@ func showPopup(st *Stack) {
 	defer func() { popupTransitioning = false }()
 
 	hideSide()
+	// 外部映射目录点开时实时扫盘（<0.5ms），确保刚下载进目录的新文件 0 延迟出现
+	if st.Mapped && exists(st.Dir) {
+		st.Items = listItems(st.Dir)
+	}
 	popupStack = st
 	popupCurDir = st.Dir
-	popupDirStack = nil
 	popupActiveDir = ""
+	popupRenamePath = ""
+	popupRenameText = ""
+	popupMulti = nil
+	popupSelectMode = false
+	popupBoxActive = false
+	popupBoxBase = nil
 	popupRawItems = st.Items
 	popupQuery = ""
 	popupScroll, popupTarget = 0, 0
@@ -285,55 +424,15 @@ func showPopup(st *Stack) {
 	requestVisiblePopupThumbs()
 }
 
-// enterSubFolder 在展开面板原地钻入子文件夹，不跳出到系统资源管理器。
-func enterSubFolder(dir string) {
-	popupDirStack = append(popupDirStack, popupCurDir)
-	popupCurDir = dir
-	popupRawItems = listItems(dir)
-	popupQuery = ""
-	popupScroll, popupTarget = 0, 0
-	popupHover, popupSelected, popupDown = -1, -1, -1
-	stopPopupAnim()
-	resetPopupCaret()
-	rebuildPopupItems()
-	positionPopup(true)
-	renderPopup()
-	forceForeground(popupHwnd)
-	requestVisiblePopupThumbs()
-}
-
-// goBackFolder 返回上一级目录。
-func goBackFolder() {
-	if len(popupDirStack) == 0 {
-		return
-	}
-	prev := popupDirStack[len(popupDirStack)-1]
-	popupDirStack = popupDirStack[:len(popupDirStack)-1]
-	popupCurDir = prev
-	if len(popupDirStack) == 0 && popupStack != nil {
-		popupRawItems = popupStack.Items
-	} else {
-		popupRawItems = listItems(prev)
-	}
-	popupQuery = ""
-	popupScroll, popupTarget = 0, 0
-	popupHover, popupSelected, popupDown = -1, -1, -1
-	stopPopupAnim()
-	resetPopupCaret()
-	rebuildPopupItems()
-	positionPopup(true)
-	renderPopup()
-	forceForeground(popupHwnd)
-	requestVisiblePopupThumbs()
-}
-
-// openPopupItem 点击或回车打开面板内的项目：文件夹在右侧分栏展开内容（保留左侧列表不跳走），其余直接启动/打开。
+// openPopupItem 点击或回车打开面板内的项目：文件夹在右侧分栏展开内容（保留左侧列表不跳走），其余直接启动并给出 Dock 启动反馈。
 func openPopupItem(path string) {
 	if isDirPath(path) {
 		openSideFolder(path)
 		return
 	}
+	st := popupStack
 	hidePopup()
+	triggerStackLaunchFeedback(st, path)
 	shellOpen(path, "")
 }
 
@@ -361,7 +460,12 @@ func hidePopup() {
 	popupCaretOn = false
 	popupVisible = false
 	popupQuery = ""
-	popupDirStack = nil
+	popupRenamePath = ""
+	popupRenameText = ""
+	popupMulti = nil
+	popupSelectMode = false
+	popupBoxActive = false
+	popupBoxBase = nil
 	popupCurDir = ""
 	popupRawItems = nil
 	popupItems = nil
@@ -385,25 +489,17 @@ func popupRefresh() {
 	if !popupVisible {
 		return
 	}
-	if len(popupDirStack) == 0 {
-		found := false
-		for _, s := range visible {
-			if s == popupStack {
-				found = true
-			}
+	found := false
+	for _, s := range visible {
+		if s == popupStack {
+			found = true
 		}
-		if !found || len(popupStack.Items) == 0 {
-			hidePopup()
-			return
-		}
-		popupRawItems = popupStack.Items
-	} else {
-		if !exists(popupCurDir) {
-			goBackFolder()
-			return
-		}
-		popupRawItems = listItems(popupCurDir)
 	}
+	if !found || (!popupStack.Mapped && len(popupStack.Items) == 0) {
+		hidePopup()
+		return
+	}
+	popupRawItems = popupStack.Items
 	rebuildPopupItems()
 	ms := maxScroll()
 	if popupTarget > ms {
@@ -423,10 +519,17 @@ func ensureSelectedVisible() {
 		return
 	}
 	g := geometry()
-	row := int32(popupSelected) / g.cols
-	top := float64(row * g.cellH)
-	bot := top + float64(g.cellH)
 	viewH := float64(g.visRows * g.cellH)
+	var top, bot float64
+	if isListView() {
+		rh := popupListRowH()
+		top = float64(int32(popupSelected) * rh)
+		bot = top + float64(rh)
+	} else {
+		row := int32(popupSelected) / g.cols
+		top = float64(row * g.cellH)
+		bot = top + float64(g.cellH)
+	}
 	if top < popupTarget {
 		popupTarget = top
 		startPopupAnim()
@@ -442,14 +545,37 @@ func inRect(r RECT, x, y int32) bool {
 }
 
 func popupHit(x, y int32) int {
-	if len(popupDirStack) > 0 && inRect(popupBackRect, x, y) {
-		return -6
+	if popupRenamePath != "" {
+		if inRect(popupRenOkRect, x, y) {
+			return -8
+		}
+		if inRect(popupRenCancelRect, x, y) {
+			return -9
+		}
+		if y < geometry().header {
+			return -5
+		}
+	}
+	if inRect(popupSelBtnRect, x, y) {
+		return -10
+	}
+	if inRect(popupSelAllRect, x, y) {
+		return -11
+	}
+	if inRect(popupSelCopyRect, x, y) {
+		return -12
+	}
+	if inRect(popupSelDelRect, x, y) {
+		return -13
 	}
 	if inRect(popupLinkRect, x, y) {
 		return -2
 	}
 	if inRect(popupSortRect, x, y) {
 		return -3
+	}
+	if inRect(popupViewRect, x, y) {
+		return -7
 	}
 	if popupQuery != "" && inRect(popupClearRect, x, y) {
 		return -4
@@ -459,6 +585,17 @@ func popupHit(x, y int32) int {
 	}
 	g := geometry()
 	if y < g.header || x < g.pad || y >= g.header+g.visRows*g.cellH {
+		return -1
+	}
+	if isListView() {
+		if x >= g.w-g.pad {
+			return -1
+		}
+		row := (y - g.header + int32(popupScroll+0.5)) / popupListRowH()
+		i := int(row)
+		if i >= 0 && i < len(popupItems) {
+			return i
+		}
 		return -1
 	}
 	col := (x - g.pad) / g.cellW
@@ -471,6 +608,59 @@ func popupHit(x, y int32) int {
 		return i
 	}
 	return -1
+}
+
+func toggleViewMode() {
+	if cfg.ViewMode == "list" {
+		cfg.ViewMode = "grid"
+	} else {
+		cfg.ViewMode = "list"
+	}
+	saveConfig()
+	popupScroll, popupTarget = 0, 0
+	if popupVisible {
+		renderPopup()
+		requestVisiblePopupThumbs()
+	}
+	if sideVisible {
+		sideScroll, sideTarget = 0, 0
+		renderSide()
+		requestVisibleSideThumbs()
+	}
+}
+
+func commitPopupRename() {
+	if popupRenamePath == "" {
+		return
+	}
+	oldP := popupRenamePath
+	newName := strings.TrimSpace(popupRenameText)
+	popupRenamePath = ""
+	popupRenameText = ""
+	if newName != "" && newName != filepath.Base(oldP) {
+		if _, err := renamePath(oldP, newName); err != nil {
+			notify("重命名失败", err.Error())
+		} else {
+			refreshAll()
+		}
+	}
+	renderPopup()
+}
+
+func triggerPopupSpacePreview() {
+	idx := popupSelected
+	if idx < 0 && popupHover >= 0 && popupHover < len(popupItems) {
+		idx = popupHover
+	}
+	if idx < 0 || idx >= len(popupItems) {
+		return
+	}
+	it := popupItems[idx]
+	if it.IsDir || isDirPath(it.Path) {
+		openSideFolder(it.Path)
+		return
+	}
+	previewFileFromPopup(it.Path)
 }
 
 func stepPopupAnim() bool {
@@ -515,7 +705,65 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 	case WM_CHAR:
 		ch := rune(wp)
+		if ch == 1 && popupRenamePath == "" { // Ctrl+A 全选当前列表
+			if len(popupItems) > 0 {
+				popupMulti = make(map[string]bool, len(popupItems))
+				for _, it := range popupItems {
+					popupMulti[strings.ToLower(it.Path)] = true
+				}
+				renderPopup()
+			}
+			return 0
+		}
+		if ch == 3 && popupRenamePath == "" { // Ctrl+C 复制真实文件（支持直接粘贴上传到 GitHub/微信）
+			fb := popupSelected
+			if fb < 0 && popupHover >= 0 && popupHover < len(popupItems) {
+				fb = popupHover
+			}
+			copySelectionWithNotify(collectSelectedPaths(popupItems, popupMulti, fb))
+			return 0
+		}
+		if ch == 22 { // Ctrl+V 粘贴
+			clip := strings.ReplaceAll(strings.ReplaceAll(readTextFromClipboard(), "\r", ""), "\n", "")
+			if clip != "" {
+				if popupRenamePath != "" {
+					popupRenameText += clip
+					resetPopupCaret()
+					renderPopup()
+				} else {
+					rs := append([]rune(popupQuery), []rune(clip)...)
+					if len(rs) > 24 {
+						rs = rs[:24]
+					}
+					popupQuery = string(rs)
+					popupScroll, popupTarget = 0, 0
+					stopPopupAnim()
+					resetPopupCaret()
+					rebuildPopupItems()
+					if len(popupItems) > 0 {
+						popupSelected = 0
+					} else {
+						popupSelected = -1
+					}
+					renderPopup()
+					requestVisiblePopupThumbs()
+				}
+			}
+			return 0
+		}
 		if ch >= 32 && ch != 127 {
+			if popupRenamePath != "" {
+				if len([]rune(popupRenameText)) < 120 {
+					popupRenameText += string(ch)
+					resetPopupCaret()
+					renderPopup()
+				}
+				return 0
+			}
+			// 搜索框为空且未在输入筛选时，空格键用于快速预览当前选中/悬停文件
+			if ch == ' ' && popupQuery == "" && (popupSelected >= 0 || (popupHover >= 0 && popupHover < len(popupItems))) {
+				return 0
+			}
 			if len([]rune(popupQuery)) < 24 {
 				popupQuery += string(ch)
 				popupScroll, popupTarget = 0, 0
@@ -534,9 +782,47 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case WM_KEYDOWN:
 		g := geometry()
+		if popupRenamePath != "" {
+			switch wp {
+			case VK_ESCAPE:
+				popupRenamePath = ""
+				popupRenameText = ""
+				renderPopup()
+			case VK_RETURN:
+				commitPopupRename()
+			case VK_BACK:
+				rs := []rune(popupRenameText)
+				if len(rs) > 0 {
+					popupRenameText = string(rs[:len(rs)-1])
+					resetPopupCaret()
+					renderPopup()
+				}
+			}
+			return 0
+		}
 		switch wp {
+		case VK_SPACE:
+			if popupQuery == "" {
+				triggerPopupSpacePreview()
+			}
+		case VK_DELETE:
+			if popupQuery == "" {
+				fb := popupSelected
+				if fb < 0 && popupHover >= 0 && popupHover < len(popupItems) {
+					fb = popupHover
+				}
+				if paths := collectSelectedPaths(popupItems, popupMulti, fb); len(paths) > 0 {
+					popupMulti = nil
+					recycleMany(paths)
+					refreshAll()
+				}
+			}
 		case VK_ESCAPE:
-			if popupQuery != "" {
+			if popupSelectMode || len(popupMulti) > 0 {
+				popupSelectMode = false
+				popupMulti = nil
+				renderPopup()
+			} else if popupQuery != "" {
 				popupQuery = ""
 				popupSelected = -1
 				popupScroll, popupTarget = 0, 0
@@ -563,9 +849,6 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 				}
 				renderPopup()
 				requestVisiblePopupThumbs()
-			} else if len(popupDirStack) > 0 {
-				// 搜索框为空时按 Backspace 直接返回上一级文件夹
-				goBackFolder()
 			}
 		case VK_RETURN:
 			idx := popupSelected
@@ -593,17 +876,25 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 			}
 		case VK_DOWN:
 			if len(popupItems) > 0 {
+				step := int(g.cols)
+				if isListView() {
+					step = 1
+				}
 				if popupSelected < 0 {
 					popupSelected = 0
 				} else {
-					popupSelected = min(popupSelected+int(g.cols), len(popupItems)-1)
+					popupSelected = min(popupSelected+step, len(popupItems)-1)
 				}
 				ensureSelectedVisible()
 				renderPopup()
 			}
 		case VK_UP:
 			if popupSelected >= 0 {
-				popupSelected = max(popupSelected-int(g.cols), 0)
+				step := int(g.cols)
+				if isListView() {
+					step = 1
+				}
+				popupSelected = max(popupSelected-step, 0)
 				ensureSelectedVisible()
 				renderPopup()
 			}
@@ -611,12 +902,25 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case WM_MOUSEMOVE:
 		x, y := lparamXY(lp)
+		if popupBoxActive {
+			g := geometry()
+			popupBoxX1 = max(g.pad, min(x, g.w-g.pad))
+			popupBoxY1 = max(g.header, min(y, g.h-g.pad))
+			popupMulti = updateMarqueeSelection(popupItems, g, popupScroll, marqueeRect(popupBoxX0, popupBoxY0, popupBoxX1, popupBoxY1), popupBoxBase)
+			renderPopup()
+			return 0
+		}
 		if popupDown >= 0 && (abs32(x-popupDownX) > sc(5) || abs32(y-popupDownY) > sc(5)) {
 			i := popupDown
 			popupDown = -1
 			pReleaseCapture.Call()
 			if i < len(popupItems) {
-				startDrag(popupItems[i].Path)
+				k := strings.ToLower(popupItems[i].Path)
+				if len(popupMulti) > 1 && popupMulti[k] {
+					startDragFiles(collectSelectedPaths(popupItems, popupMulti, i))
+				} else {
+					startDrag(popupItems[i].Path)
+				}
 			}
 			return 0
 		}
@@ -645,23 +949,98 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		if h >= 0 {
 			popupDown, popupDownX, popupDownY = h, x, y
 			pSetCapture.Call(hwnd)
+			renderPopup() // 按下瞬间立刻亮起触感高亮反馈
 		} else if h == -5 {
 			resetPopupCaret()
+			renderPopup()
+		} else if h == -1 && y >= geometry().header {
+			// 空白处按住拖出桌面同款蓝色半透明框选框
+			popupBoxActive = true
+			popupBoxX0, popupBoxY0 = x, y
+			popupBoxX1, popupBoxY1 = x, y
+			if isCtrlDown() {
+				popupBoxBase = cloneSelMap(popupMulti)
+			} else {
+				popupBoxBase = nil
+				popupMulti = nil
+			}
+			pSetCapture.Call(hwnd)
 			renderPopup()
 		}
 		return 0
 	case WM_LBUTTONUP:
 		x, y := lparamXY(lp)
 		h := popupHit(x, y)
+		if popupBoxActive {
+			popupBoxActive = false
+			popupBoxBase = nil
+			pReleaseCapture.Call()
+			renderPopup()
+			return 0
+		}
 		if popupDown >= 0 {
 			d := popupDown
 			popupDown = -1
 			pReleaseCapture.Call()
 			if h == d && d < len(popupItems) {
-				openPopupItem(popupItems[d].Path)
+				if popupSelectMode || isCtrlDown() {
+					// 多选模式或 Ctrl+单击：单手轻松挑着勾选/取消
+					k := strings.ToLower(popupItems[d].Path)
+					if popupMulti == nil {
+						popupMulti = map[string]bool{}
+					}
+					if popupMulti[k] {
+						delete(popupMulti, k)
+					} else {
+						popupMulti[k] = true
+					}
+					popupSelected = d
+					renderPopup()
+				} else {
+					popupMulti = nil
+					openPopupItem(popupItems[d].Path)
+				}
 			}
-		} else if h == -6 {
-			goBackFolder()
+		} else if h == -10 {
+			if popupSelectMode || len(popupMulti) > 0 {
+				popupSelectMode = false
+				popupMulti = nil
+			} else {
+				popupSelectMode = true
+			}
+			renderPopup()
+		} else if h == -11 {
+			if len(popupMulti) == len(popupItems) && len(popupItems) > 0 {
+				popupMulti = nil
+			} else if len(popupItems) > 0 {
+				popupSelectMode = true
+				popupMulti = make(map[string]bool, len(popupItems))
+				for _, it := range popupItems {
+					popupMulti[strings.ToLower(it.Path)] = true
+				}
+			}
+			renderPopup()
+		} else if h == -12 {
+			paths := collectSelectedPaths(popupItems, popupMulti, -1)
+			copySelectionWithNotify(paths)
+			popupSelectMode = false
+			popupMulti = nil
+			renderPopup()
+		} else if h == -13 {
+			if paths := collectSelectedPaths(popupItems, popupMulti, -1); len(paths) > 0 {
+				popupSelectMode = false
+				popupMulti = nil
+				recycleMany(paths)
+				refreshAll()
+			}
+		} else if h == -8 {
+			commitPopupRename()
+		} else if h == -9 {
+			popupRenamePath = ""
+			popupRenameText = ""
+			renderPopup()
+		} else if h == -7 {
+			toggleViewMode()
 		} else if h == -2 {
 			dir := popupCurDir
 			if dir == "" && popupStack != nil {
@@ -693,10 +1072,43 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 			renderPopup()
 		}
 		return 0
+	case WM_CAPTURECHANGED:
+		if popupBoxActive {
+			popupBoxActive = false
+			popupBoxBase = nil
+			renderPopup()
+		}
+		if popupDown >= 0 {
+			popupDown = -1
+			renderPopup()
+		}
+		return 0
+	case WM_DROPFILES:
+		files, _ := droppedFiles(wp)
+		dir := popupCurDir
+		if dir == "" && popupStack != nil {
+			dir = popupStack.Dir
+		}
+		if n := importDroppedFilesToDir(dir, files); n > 0 {
+			if popupStack != nil && popupStack.Mapped {
+				popupStack.Items = listItems(popupStack.Dir)
+			}
+			refreshAll()
+			notify("已移入文件夹", fmt.Sprintf("已将 %d 项移入「%s」。", n, filepath.Base(dir)))
+		}
+		return 0
 	case WM_RBUTTONUP:
 		x, y := lparamXY(lp)
-		if h := popupHit(x, y); h >= 0 && h < len(popupItems) {
-			itemMenu(popupItems[h].Path)
+		h := popupHit(x, y)
+		if h >= 0 && h < len(popupItems) {
+			p := popupItems[h].Path
+			if len(popupMulti) > 1 && popupMulti[strings.ToLower(p)] {
+				popupMultiMenu(collectSelectedPaths(popupItems, popupMulti, h))
+			} else {
+				itemMenu(p)
+			}
+		} else if h == -1 && y >= geometry().header {
+			popupBlankMenu()
 		}
 		return 0
 	case WM_MOUSEWHEEL:
@@ -728,6 +1140,95 @@ func isQuickPinned(path string) bool {
 	return false
 }
 
+func popupBlankMenu() {
+	dir := popupCurDir
+	if dir == "" && popupStack != nil {
+		dir = popupStack.Dir
+	}
+	if dir == "" {
+		return
+	}
+	items := []menuItem{
+		{ID: 1, Text: "新建文件夹"},
+		{ID: 2, Text: "刷新当前列表"},
+		{ID: 3, Text: "全选（Ctrl+A）", Disabled: len(popupItems) == 0},
+		menuItem{},
+		{ID: 4, Text: "在系统资源管理器中打开"},
+	}
+	popupMenuOpen = true
+	cmd := trackMenu(popupHwnd, items)
+	popupMenuOpen = false
+	switch cmd {
+	case 1:
+		if created, err := createNewFolderIn(dir); err == nil {
+			if popupStack != nil && popupStack.Mapped {
+				popupStack.Items = listItems(popupStack.Dir)
+			}
+			refreshAll()
+			popupRenamePath = created
+			popupRenameText = filepath.Base(created)
+			resetPopupCaret()
+			renderPopup()
+			forceForeground(popupHwnd)
+		} else {
+			notify("新建文件夹失败", err.Error())
+		}
+	case 2:
+		if popupStack != nil && popupStack.Mapped {
+			popupStack.Items = listItems(popupStack.Dir)
+		}
+		refreshAll()
+	case 3:
+		if len(popupItems) > 0 {
+			popupSelectMode = true
+			popupMulti = make(map[string]bool, len(popupItems))
+			for _, it := range popupItems {
+				popupMulti[strings.ToLower(it.Path)] = true
+			}
+			renderPopup()
+		}
+	case 4:
+		hidePopup()
+		shellOpen(dir, "")
+	}
+}
+
+func popupMultiMenu(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	items := []menuItem{
+		{ID: 1, Text: fmt.Sprintf("复制已选 %d 个文件（Ctrl+C 可直接粘贴/上传）", len(paths))},
+		{ID: 2, Text: fmt.Sprintf("复制全部 %d 条路径", len(paths))},
+		menuItem{},
+	}
+	if popupStack != nil && !popupStack.Mapped {
+		items = append(items, menuItem{ID: 3, Text: fmt.Sprintf("批量放回桌面（%d 项）", len(paths))})
+	}
+	items = append(items, menuItem{ID: 4, Text: fmt.Sprintf("批量删除 %d 项（移到回收站）", len(paths))})
+	popupMenuOpen = true
+	cmd := trackMenu(popupHwnd, items)
+	popupMenuOpen = false
+	switch cmd {
+	case 1:
+		copySelectionWithNotify(paths)
+	case 2:
+		if copyTextToClipboard(strings.Join(paths, "\r\n")) {
+			notify("已复制路径", fmt.Sprintf("已复制 %d 条文件路径到剪贴板。", len(paths)))
+		}
+	case 3:
+		for _, p := range paths {
+			moveBackToDesktop(p)
+		}
+		popupMulti = nil
+		refreshAll()
+	case 4:
+		popupMulti = nil
+		recycleMany(paths)
+		refreshAll()
+	}
+}
+
 func itemMenu(path string) {
 	pinned := isQuickPinned(path)
 	pinText := "固定到叠放栏（一键启动）"
@@ -741,26 +1242,66 @@ func itemMenu(path string) {
 	}
 	items := []menuItem{
 		{ID: 1, Text: openText},
+		{ID: 13, Text: "复制文件（Ctrl+C 可直接粘贴/上传）"},
 	}
 	if isDir {
 		items = append(items, menuItem{ID: 6, Text: "在系统资源管理器中打开"})
+		if !isMappedDir(path) {
+			items = append(items, menuItem{ID: 11, Text: "映射为独立叠放（不搬文件）"})
+		}
+	} else {
+		items = append(items,
+			menuItem{ID: 7, Text: "空格快速预览"},
+			menuItem{ID: 8, Text: "打开方式…"},
+		)
 	}
 	items = append(items,
-		menuItem{ID: 5, Text: pinText},
-		menuItem{ID: 2, Text: "在资源管理器中定位"},
 		menuItem{},
-		menuItem{ID: 3, Text: "放回桌面（保持不收纳）"},
-		menuItem{ID: 4, Text: "删除（移到回收站）"},
+		menuItem{ID: 5, Text: pinText},
+		menuItem{ID: 9, Text: "复制完整路径"},
+		menuItem{ID: 10, Text: "重命名"},
+		menuItem{ID: 2, Text: "在资源管理器中定位"},
+		menuItem{ID: 12, Text: "属性"},
+		menuItem{},
 	)
+	if popupStack != nil && !popupStack.Mapped {
+		items = append(items, menuItem{ID: 3, Text: "放回桌面（保持不收纳）"})
+	}
+	items = append(items, menuItem{ID: 4, Text: "删除（移到回收站）"})
+
 	popupMenuOpen = true
 	cmd := trackMenu(popupHwnd, items)
 	popupMenuOpen = false
 	switch cmd {
 	case 1:
 		openPopupItem(path)
+	case 13:
+		copySelectionWithNotify([]string{path})
 	case 6:
 		hidePopup()
 		shellOpen(path, "")
+	case 7:
+		previewFileFromPopup(path)
+	case 8:
+		hidePopup()
+		openWithDialog(path)
+	case 9:
+		if copyTextToClipboard(path) {
+			notify("已复制路径", path)
+		}
+	case 10:
+		popupRenamePath = path
+		popupRenameText = filepath.Base(path)
+		resetPopupCaret()
+		renderPopup()
+		forceForeground(popupHwnd)
+	case 11:
+		if addMappedDir(path) {
+			notify("已映射为叠放", "「"+baseName(path)+"」已映射到 Dock，原文件位置不变。")
+		}
+	case 12:
+		hidePopup()
+		showFileProperties(path)
 	case 5:
 		if pinned {
 			removeQuickLaunch(path)
@@ -792,118 +1333,231 @@ func renderPopup() {
 		return
 	}
 
-	// ---------- 标题栏：[‹ 返回] + 标题 + 计数 + 搜索框(带光标) + 排序 + 打开文件夹 ----------
-	tx := g.pad + sc(4)
-	popupBackRect = RECT{}
-	if len(popupDirStack) > 0 {
-		backLabel := "‹ 返回"
-		bw := textWidth(backLabel, fontSmall) + sc(16)
-		popupBackRect = RECT{tx, g.header/2 - sc(12), tx + bw, g.header/2 + sc(12)}
-		bbg := argb(34, 255, 255, 255)
-		if popupHover == -6 {
-			bbg = argb(62, 255, 255, 255)
+	// ---------- 标题栏：[重命名模式] / [多选操作栏] / 常规工具栏 ----------
+	popupLinkRect, popupSortRect, popupViewRect = RECT{}, RECT{}, RECT{}
+	popupSelBtnRect, popupSelAllRect, popupSelCopyRect, popupSelDelRect = RECT{}, RECT{}, RECT{}, RECT{}
+	popupSearchRect, popupClearRect, popupRenOkRect, popupRenCancelRect = RECT{}, RECT{}, RECT{}, RECT{}
+	if popupRenamePath != "" {
+		lbl := "重命名"
+		lw := textWidth(lbl, fontLabel) + sc(6)
+		cv.drawText(lbl, g.pad+sc(2), 0, g.pad+lw+sc(4), g.header, fontLabel, colTextWhite, 150, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+
+		btnW := sc(50)
+		popupRenCancelRect = RECT{w - g.pad - btnW, g.header/2 - sc(13), w - g.pad, g.header/2 + sc(13)}
+		popupRenOkRect = RECT{popupRenCancelRect.Left - btnW - sc(6), g.header/2 - sc(13), popupRenCancelRect.Left - sc(6), g.header/2 + sc(13)}
+		okBg := colBlueOn
+		if popupHover == -8 {
+			okBg = colBlueOnHover
 		}
-		cv.fillRound(float64(popupBackRect.Left), float64(popupBackRect.Top), float64(popupBackRect.Right), float64(popupBackRect.Bottom), float64(sc(8)), bbg)
-		cv.strokeRound(float64(popupBackRect.Left)+0.5, float64(popupBackRect.Top)+0.5, float64(popupBackRect.Right)-0.5, float64(popupBackRect.Bottom)-0.5, float64(sc(8)), 1.0, colGlassHair)
-		cv.drawText(backLabel, popupBackRect.Left, popupBackRect.Top, popupBackRect.Right, popupBackRect.Bottom, fontSmall, colTextWhite, 130, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
-		tx = popupBackRect.Right + sc(8)
-	}
+		cv.fillRound(float64(popupRenOkRect.Left), float64(popupRenOkRect.Top), float64(popupRenOkRect.Right), float64(popupRenOkRect.Bottom), float64(sc(8)), okBg)
+		cv.drawText("确认", popupRenOkRect.Left, popupRenOkRect.Top, popupRenOkRect.Right, popupRenOkRect.Bottom, fontSmall, colTextWhite, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 
-	title := popupTitleText()
-	maxTW := sc(120)
-	tw := min(textWidth(title, fontTitle), maxTW)
-	cv.drawText(title, tx, 0, tx+tw+sc(4), g.header, fontTitle, colTextWhite, 160, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
-
-	countStr := fmt.Sprintf("%d 项", len(popupRawItems))
-	if popupQuery != "" {
-		countStr = fmt.Sprintf("%d / %d", len(popupItems), len(popupRawItems))
-	}
-	cw := textWidth(countStr, fontSmall)
-	cv.drawText(countStr, tx+tw+sc(8), sc(2), tx+tw+sc(12)+cw, g.header, fontSmall, colTextSub, 135, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-
-	link := "打开文件夹 ›"
-	lw := textWidth(link, fontName)
-	popupLinkRect = RECT{w - g.pad - lw - sc(12), g.header/2 - sc(13), w - g.pad + sc(2), g.header/2 + sc(13)}
-	if popupHover == -2 {
-		cv.fillRound(float64(popupLinkRect.Left), float64(popupLinkRect.Top), float64(popupLinkRect.Right), float64(popupLinkRect.Bottom), float64(sc(7)), colGlassHover)
-	}
-	cv.drawText(link, popupLinkRect.Left, popupLinkRect.Top, popupLinkRect.Right, popupLinkRect.Bottom, fontName, colTextWhite, 135, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
-
-	sortLabel := "按时间 ↕"
-	if cfg.SortMode == "name" {
-		sortLabel = "按名称 ↕"
-	}
-	sw := textWidth(sortLabel, fontSmall) + sc(16)
-	popupSortRect = RECT{popupLinkRect.Left - sw - sc(6), g.header/2 - sc(12), popupLinkRect.Left - sc(6), g.header/2 + sc(12)}
-	sortBg := argb(26, 255, 255, 255)
-	if popupHover == -3 {
-		sortBg = colGlassHover
-	}
-	cv.fillRound(float64(popupSortRect.Left), float64(popupSortRect.Top), float64(popupSortRect.Right), float64(popupSortRect.Bottom), float64(sc(7)), sortBg)
-	cv.strokeRound(float64(popupSortRect.Left)+0.5, float64(popupSortRect.Top)+0.5, float64(popupSortRect.Right)-0.5, float64(popupSortRect.Bottom)-0.5, float64(sc(7)), 1.0, colGlassHair)
-	cv.drawText(sortLabel, popupSortRect.Left, popupSortRect.Top, popupSortRect.Right, popupSortRect.Bottom, fontSmall, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
-
-	// 搜索框
-	sbLeft := tx + tw + sc(16) + cw
-	sbRight := popupSortRect.Left - sc(8)
-	popupSearchRect = RECT{}
-	popupClearRect = RECT{}
-	if sbRight-sbLeft >= sc(90) {
-		sbTop, sbBot := g.header/2-sc(13), g.header/2+sc(13)
-		popupSearchRect = RECT{sbLeft, sbTop, sbRight, sbBot}
-		boxBg := argb(36, 255, 255, 255)
-		boxBorder := argb(86, 255, 255, 255)
-		if popupQuery != "" || popupHover == -5 {
-			boxBg = argb(54, 255, 255, 255)
-			boxBorder = argb(150, 255, 255, 255)
+		cBg := argb(36, 255, 255, 255)
+		if popupHover == -9 {
+			cBg = colGlassHover
 		}
-		cv.fillRound(float64(sbLeft), float64(sbTop), float64(sbRight), float64(sbBot), float64(sc(10)), boxBg)
-		cv.strokeRound(float64(sbLeft)+0.5, float64(sbTop)+0.5, float64(sbRight)-0.5, float64(sbBot)-0.5, float64(sc(10)), 1.0, boxBorder)
+		cv.fillRound(float64(popupRenCancelRect.Left), float64(popupRenCancelRect.Top), float64(popupRenCancelRect.Right), float64(popupRenCancelRect.Bottom), float64(sc(8)), cBg)
+		cv.drawText("取消", popupRenCancelRect.Left, popupRenCancelRect.Top, popupRenCancelRect.Right, popupRenCancelRect.Bottom, fontSmall, colTextWhite, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 
-		cv.drawSearchIcon(float64(sbLeft+sc(13)), float64((sbTop+sbBot)/2-sc(1)), float64(sc(4)), argb(225, 255, 255, 255))
-		textL := sbLeft + sc(25)
-		textR := sbRight - sc(8)
+		ibL := g.pad + lw + sc(8)
+		ibR := popupRenOkRect.Left - sc(8)
+		ibT, ibB := g.header/2-sc(13), g.header/2+sc(13)
+		cv.fillRound(float64(ibL), float64(ibT), float64(ibR), float64(ibB), float64(sc(9)), argb(58, 255, 255, 255))
+		cv.strokeRound(float64(ibL)+0.5, float64(ibT)+0.5, float64(ibR)-0.5, float64(ibB)-0.5, float64(sc(9)), 1.2, argb(185, 255, 255, 255))
+		cv.drawText(popupRenameText, ibL+sc(8), ibT, ibR-sc(8), ibB, fontName, colTextWhite, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+		if popupCaretOn {
+			cx := min(ibL+sc(8)+textWidth(popupRenameText, fontName)+sc(1), ibR-sc(6))
+			cv.fillRect(cx, ibT+sc(5), cx+max(sc(1), 2), ibB-sc(5), argb(248, 255, 255, 255))
+		}
+	} else if popupSelectMode || len(popupMulti) > 0 {
+		// 多选模式顶栏：单手点选挑文件 + 一键全选 / 复制文件 / 删除 / 完成
+		tx := g.pad + sc(4)
+		title := popupTitleText()
+		tw := min(textWidth(title, fontTitle), sc(110))
+		cv.drawText(title, tx, 0, tx+tw+sc(4), g.header, fontTitle, colTextWhite, 160, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+
+		selCnt := len(popupMulti)
+		countStr := fmt.Sprintf("已选 %d 项（单击可挑着选）", selCnt)
+		if selCnt == 0 {
+			countStr = "多选模式：单击挑着选"
+		}
+		cw := textWidth(countStr, fontSmall)
+		cv.drawText(countStr, tx+tw+sc(8), sc(2), tx+tw+sc(14)+cw, g.header, fontSmall, colLinkAccent, 135, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+
+		doneW := textWidth("完成", fontSmall) + sc(16)
+		popupSelBtnRect = RECT{w - g.pad - doneW, g.header/2 - sc(12), w - g.pad, g.header/2 + sc(12)}
+		dBg := argb(42, 255, 255, 255)
+		if popupHover == -10 {
+			dBg = colGlassHover
+		}
+		cv.fillRound(float64(popupSelBtnRect.Left), float64(popupSelBtnRect.Top), float64(popupSelBtnRect.Right), float64(popupSelBtnRect.Bottom), float64(sc(7)), dBg)
+		cv.strokeRound(float64(popupSelBtnRect.Left)+0.5, float64(popupSelBtnRect.Top)+0.5, float64(popupSelBtnRect.Right)-0.5, float64(popupSelBtnRect.Bottom)-0.5, float64(sc(7)), 1.0, colGlassBorder)
+		cv.drawText("完成", popupSelBtnRect.Left, popupSelBtnRect.Top, popupSelBtnRect.Right, popupSelBtnRect.Bottom, fontSmall, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+
+		curRight := popupSelBtnRect.Left - sc(6)
+		if selCnt > 0 {
+			delW := textWidth("删除", fontSmall) + sc(14)
+			popupSelDelRect = RECT{curRight - delW, g.header/2 - sc(12), curRight, g.header/2 + sc(12)}
+			delBg := argb(150, 210, 62, 72)
+			if popupHover == -13 {
+				delBg = argb(210, 232, 72, 82)
+			}
+			cv.fillRound(float64(popupSelDelRect.Left), float64(popupSelDelRect.Top), float64(popupSelDelRect.Right), float64(popupSelDelRect.Bottom), float64(sc(7)), delBg)
+			cv.drawText("删除", popupSelDelRect.Left, popupSelDelRect.Top, popupSelDelRect.Right, popupSelDelRect.Bottom, fontSmall, colTextWhite, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+			curRight = popupSelDelRect.Left - sc(6)
+
+			copyLbl := fmt.Sprintf("复制 (%d)", selCnt)
+			copyW := textWidth(copyLbl, fontSmall) + sc(16)
+			popupSelCopyRect = RECT{curRight - copyW, g.header/2 - sc(12), curRight, g.header/2 + sc(12)}
+			cBg := colBlueOn
+			if popupHover == -12 {
+				cBg = colBlueOnHover
+			}
+			cv.fillRound(float64(popupSelCopyRect.Left), float64(popupSelCopyRect.Top), float64(popupSelCopyRect.Right), float64(popupSelCopyRect.Bottom), float64(sc(7)), cBg)
+			cv.drawText(copyLbl, popupSelCopyRect.Left, popupSelCopyRect.Top, popupSelCopyRect.Right, popupSelCopyRect.Bottom, fontSmall, colTextWhite, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+			curRight = popupSelCopyRect.Left - sc(6)
+		}
+
+		allLbl := "全选"
+		if selCnt == len(popupItems) && len(popupItems) > 0 {
+			allLbl = "全不选"
+		}
+		allW := textWidth(allLbl, fontSmall) + sc(14)
+		popupSelAllRect = RECT{curRight - allW, g.header/2 - sc(12), curRight, g.header/2 + sc(12)}
+		aBg := argb(26, 255, 255, 255)
+		if popupHover == -11 {
+			aBg = colGlassHover
+		}
+		cv.fillRound(float64(popupSelAllRect.Left), float64(popupSelAllRect.Top), float64(popupSelAllRect.Right), float64(popupSelAllRect.Bottom), float64(sc(7)), aBg)
+		cv.strokeRound(float64(popupSelAllRect.Left)+0.5, float64(popupSelAllRect.Top)+0.5, float64(popupSelAllRect.Right)-0.5, float64(popupSelAllRect.Bottom)-0.5, float64(sc(7)), 1.0, colGlassHair)
+		cv.drawText(allLbl, popupSelAllRect.Left, popupSelAllRect.Top, popupSelAllRect.Right, popupSelAllRect.Bottom, fontSmall, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+	} else {
+		tx := g.pad + sc(4)
+
+		title := popupTitleText()
+		maxTW := sc(108)
+		tw := min(textWidth(title, fontTitle), maxTW)
+		cv.drawText(title, tx, 0, tx+tw+sc(4), g.header, fontTitle, colTextWhite, 160, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+
+		countStr := fmt.Sprintf("%d 项", len(popupRawItems))
 		if popupQuery != "" {
-			popupClearRect = RECT{sbRight - sc(24), sbTop, sbRight, sbBot}
-			textR = popupClearRect.Left - sc(2)
-			if popupHover == -4 {
-				cv.fillRound(float64(popupClearRect.Left+sc(2)), float64(sbTop+sc(2)), float64(sbRight-sc(2)), float64(sbBot-sc(2)), float64(sc(6)), colGlassHover)
+			countStr = fmt.Sprintf("%d / %d", len(popupItems), len(popupRawItems))
+		}
+		cw := textWidth(countStr, fontSmall)
+		cv.drawText(countStr, tx+tw+sc(8), sc(2), tx+tw+sc(12)+cw, g.header, fontSmall, colTextSub, 135, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+
+		link := "打开 ›"
+		lw := textWidth(link, fontSmall) + sc(12)
+		popupLinkRect = RECT{w - g.pad - lw + sc(2), g.header/2 - sc(12), w - g.pad + sc(2), g.header/2 + sc(12)}
+		if popupHover == -2 {
+			cv.fillRound(float64(popupLinkRect.Left), float64(popupLinkRect.Top), float64(popupLinkRect.Right), float64(popupLinkRect.Bottom), float64(sc(7)), colGlassHover)
+		}
+		cv.drawText(link, popupLinkRect.Left, popupLinkRect.Top, popupLinkRect.Right, popupLinkRect.Bottom, fontSmall, colTextWhite, 135, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+
+		sortLabel := "按时间 ↕"
+		if cfg.SortMode == "name" {
+			sortLabel = "按名称 ↕"
+		}
+		sw := textWidth(sortLabel, fontSmall) + sc(12)
+		popupSortRect = RECT{popupLinkRect.Left - sw - sc(5), g.header/2 - sc(12), popupLinkRect.Left - sc(5), g.header/2 + sc(12)}
+		sortBg := argb(26, 255, 255, 255)
+		if popupHover == -3 {
+			sortBg = colGlassHover
+		}
+		cv.fillRound(float64(popupSortRect.Left), float64(popupSortRect.Top), float64(popupSortRect.Right), float64(popupSortRect.Bottom), float64(sc(7)), sortBg)
+		cv.strokeRound(float64(popupSortRect.Left)+0.5, float64(popupSortRect.Top)+0.5, float64(popupSortRect.Right)-0.5, float64(popupSortRect.Bottom)-0.5, float64(sc(7)), 1.0, colGlassHair)
+		cv.drawText(sortLabel, popupSortRect.Left, popupSortRect.Top, popupSortRect.Right, popupSortRect.Bottom, fontSmall, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+
+		// 图标 / 列表视图一键切换胶囊
+		viewLabel := "☰ 列表"
+		if isListView() {
+			viewLabel = "⊞ 图标"
+		}
+		vw := textWidth(viewLabel, fontSmall) + sc(12)
+		popupViewRect = RECT{popupSortRect.Left - vw - sc(5), g.header/2 - sc(12), popupSortRect.Left - sc(5), g.header/2 + sc(12)}
+		vBg := argb(26, 255, 255, 255)
+		if popupHover == -7 {
+			vBg = colGlassHover
+		}
+		cv.fillRound(float64(popupViewRect.Left), float64(popupViewRect.Top), float64(popupViewRect.Right), float64(popupViewRect.Bottom), float64(sc(7)), vBg)
+		cv.strokeRound(float64(popupViewRect.Left)+0.5, float64(popupViewRect.Top)+0.5, float64(popupViewRect.Right)-0.5, float64(popupViewRect.Bottom)-0.5, float64(sc(7)), 1.0, colGlassHair)
+		cv.drawText(viewLabel, popupViewRect.Left, popupViewRect.Top, popupViewRect.Right, popupViewRect.Bottom, fontSmall, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+
+		// 多选按钮：单手挑着选文件
+		selLbl := "☑ 多选"
+		selW := textWidth(selLbl, fontSmall) + sc(12)
+		popupSelBtnRect = RECT{popupViewRect.Left - selW - sc(5), g.header/2 - sc(12), popupViewRect.Left - sc(5), g.header/2 + sc(12)}
+		sBg := argb(26, 255, 255, 255)
+		if popupHover == -10 {
+			sBg = colGlassHover
+		}
+		cv.fillRound(float64(popupSelBtnRect.Left), float64(popupSelBtnRect.Top), float64(popupSelBtnRect.Right), float64(popupSelBtnRect.Bottom), float64(sc(7)), sBg)
+		cv.strokeRound(float64(popupSelBtnRect.Left)+0.5, float64(popupSelBtnRect.Top)+0.5, float64(popupSelBtnRect.Right)-0.5, float64(popupSelBtnRect.Bottom)-0.5, float64(sc(7)), 1.0, colGlassHair)
+		cv.drawText(selLbl, popupSelBtnRect.Left, popupSelBtnRect.Top, popupSelBtnRect.Right, popupSelBtnRect.Bottom, fontSmall, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+
+		// 搜索框
+		sbLeft := tx + tw + sc(12) + cw
+		sbRight := popupSelBtnRect.Left - sc(6)
+		if sbRight-sbLeft >= sc(68) {
+			sbTop, sbBot := g.header/2-sc(13), g.header/2+sc(13)
+			popupSearchRect = RECT{sbLeft, sbTop, sbRight, sbBot}
+			boxBg := argb(36, 255, 255, 255)
+			boxBorder := argb(86, 255, 255, 255)
+			if popupQuery != "" || popupHover == -5 {
+				boxBg = argb(54, 255, 255, 255)
+				boxBorder = argb(150, 255, 255, 255)
 			}
-			cv.drawText("×", popupClearRect.Left, sbTop, sbRight, sbBot, fontLabel, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
-			cv.drawText(popupQuery, textL, sbTop, textR, sbBot, fontName, colTextWhite, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
-			if popupCaretOn {
-				cx := min(textL+textWidth(popupQuery, fontName)+sc(1), textR-sc(2))
-				cv.fillRect(cx, sbTop+sc(5), cx+max(sc(1), 2), sbBot-sc(5), argb(248, 255, 255, 255))
+			cv.fillRound(float64(sbLeft), float64(sbTop), float64(sbRight), float64(sbBot), float64(sc(10)), boxBg)
+			cv.strokeRound(float64(sbLeft)+0.5, float64(sbTop)+0.5, float64(sbRight)-0.5, float64(sbBot)-0.5, float64(sc(10)), 1.0, boxBorder)
+
+			cv.drawSearchIcon(float64(sbLeft+sc(13)), float64((sbTop+sbBot)/2-sc(1)), float64(sc(4)), argb(225, 255, 255, 255))
+			textL := sbLeft + sc(25)
+			textR := sbRight - sc(8)
+			if popupQuery != "" {
+				popupClearRect = RECT{sbRight - sc(24), sbTop, sbRight, sbBot}
+				textR = popupClearRect.Left - sc(2)
+				if popupHover == -4 {
+					cv.fillRound(float64(popupClearRect.Left+sc(2)), float64(sbTop+sc(2)), float64(sbRight-sc(2)), float64(sbBot-sc(2)), float64(sc(6)), colGlassHover)
+				}
+				cv.drawText("×", popupClearRect.Left, sbTop, sbRight, sbBot, fontLabel, colTextWhite, 125, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+				cv.drawText(popupQuery, textL, sbTop, textR, sbBot, fontName, colTextWhite, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+				if popupCaretOn {
+					cx := min(textL+textWidth(popupQuery, fontName)+sc(1), textR-sc(2))
+					cv.fillRect(cx, sbTop+sc(5), cx+max(sc(1), 2), sbBot-sc(5), argb(248, 255, 255, 255))
+				}
+			} else {
+				if popupCaretOn {
+					cv.fillRect(textL, sbTop+sc(5), textL+max(sc(1), 2), sbBot-sc(5), argb(240, 255, 255, 255))
+				}
+				cv.drawText("筛选（拼音首字母）", textL+sc(5), sbTop, textR, sbBot, fontSmall, argb(205, 242, 246, 255), 120, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
 			}
-		} else {
-			if popupCaretOn {
-				cv.fillRect(textL, sbTop+sc(5), textL+max(sc(1), 2), sbBot-sc(5), argb(240, 255, 255, 255))
-			}
-			cv.drawText("输入筛选（支持拼音首字母）", textL+sc(5), sbTop, textR, sbBot, fontSmall, argb(205, 242, 246, 255), 120, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
 		}
 	}
 	cv.fillRect(g.pad, g.header-1, w-g.pad, g.header, colGlassHair)
 
-	// ---------- 文件网格（苹果风悬停平滑放大） ----------
-	cv.setClip(0, g.header, w, g.header+g.visRows*g.cellH)
+	// ---------- 文件网格 / 列表视图（稳重无缩放，支持空格快览） ----------
+	viewTop := g.header
+	viewBot := g.header + g.visRows*g.cellH
+	cv.setClip(0, viewTop, w, viewBot)
 	if len(popupItems) == 0 {
 		msg := "此文件夹为空"
 		if popupQuery != "" {
 			msg = "没有找到匹配「" + popupQuery + "」的项目（按 Esc 清除）"
 		}
-		cv.drawText(msg, g.pad, g.header, w-g.pad, h-g.pad, fontName, colTextSub, 140, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
-	} else {
+		cv.drawText(msg, g.pad, viewTop, w-g.pad, h-g.pad, fontName, colTextSub, 140, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+	} else if isListView() {
 		T := sc(62)
+		rh := popupListRowH()
+		iconSz := float64(sc(24))
 		scrollI := int32(popupScroll + 0.5)
 		for i, it := range popupItems {
-			row, col := int32(i)/g.cols, int32(i)%g.cols
-			x := g.pad + col*g.cellW
-			y := g.header + row*g.cellH - scrollI
-			if y+g.cellH < g.header || y > h {
+			y := g.header + int32(i)*rh - scrollI
+			if y+rh < viewTop || y > viewBot {
 				continue
 			}
 			isActive := popupActiveDir != "" && strings.EqualFold(it.Path, popupActiveDir)
-			if i == popupHover || i == popupSelected || isActive {
+			isMulti := popupMulti[strings.ToLower(it.Path)]
+			if i == popupHover || i == popupSelected || isActive || isMulti || i == popupDown {
 				bg := colGlassHover
 				border := colGlassBorder
 				if i == popupSelected {
@@ -912,6 +1566,80 @@ func renderPopup() {
 				if isActive {
 					bg = argb(76, 255, 255, 255)
 					border = argb(195, 255, 255, 255)
+				}
+				if isMulti {
+					bg = argb(84, 72, 162, 255)
+					border = argb(225, 130, 200, 255)
+				}
+				if i == popupDown {
+					bg = argb(112, 255, 255, 255)
+					border = argb(235, 255, 255, 255)
+				}
+				cv.fillRound(float64(g.pad), float64(y+sc(2)), float64(w-g.pad-sc(4)), float64(y+rh-sc(2)), float64(sc(10)), bg)
+				cv.strokeRound(float64(g.pad)+0.5, float64(y+sc(2))+0.5, float64(w-g.pad-sc(4))-0.5, float64(y+rh-sc(2))-0.5, float64(sc(10)), 1.0, border)
+			}
+			ix := float64(g.pad + sc(8))
+			if popupSelectMode || len(popupMulti) > 0 {
+				if isMulti {
+					drawMultiCheckBadge(cv, float64(g.pad+sc(15)), float64(y+rh/2))
+				} else {
+					drawUncheckedBadge(cv, float64(g.pad+sc(15)), float64(y+rh/2))
+				}
+				ix = float64(g.pad + sc(30))
+			}
+			iy := float64(y) + (float64(rh)-iconSz)*0.5
+			if t := getThumbCached(it, T); t != nil {
+				rad := float64(0)
+				if t.opaque {
+					rad = float64(sc(5))
+				}
+				cv.drawThumbFloat(t, ix, iy, iconSz, rad)
+			} else {
+				cv.fillRound(ix+2, iy+2, ix+iconSz-2, iy+iconSz-2, float64(sc(5)), argb(42, 255, 255, 255))
+			}
+			dateStr := formatModTime(it.ModTime)
+			sizeStr := formatFileSize(it.Size)
+			if it.IsDir {
+				sizeStr = "文件夹"
+			}
+			metaR := w - g.pad - sc(12)
+			dateW := sc(86)
+			sizeW := sc(64)
+			cv.drawText(dateStr, metaR-dateW, y, metaR, y+rh, fontSmall, colTextSub, 120, DT_RIGHT|DT_VCENTER|DT_SINGLELINE)
+			cv.drawText(sizeStr, metaR-dateW-sizeW-sc(6), y, metaR-dateW-sc(6), y+rh, fontSmall, colTextSub, 120, DT_RIGHT|DT_VCENTER|DT_SINGLELINE)
+			nameL := int32(ix) + sc(32)
+			nameR := metaR - dateW - sizeW - sc(14)
+			cv.drawText(it.Name, nameL, y, nameR, y+rh, fontName, colTextWhite, 155, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+		}
+	} else {
+		T := sc(62)
+		scrollI := int32(popupScroll + 0.5)
+		for i, it := range popupItems {
+			row, col := int32(i)/g.cols, int32(i)%g.cols
+			x := g.pad + col*g.cellW
+			y := g.header + row*g.cellH - scrollI
+			if y+g.cellH < viewTop || y > viewBot {
+				continue
+			}
+			isActive := popupActiveDir != "" && strings.EqualFold(it.Path, popupActiveDir)
+			isMulti := popupMulti[strings.ToLower(it.Path)]
+			if i == popupHover || i == popupSelected || isActive || isMulti || i == popupDown {
+				bg := colGlassHover
+				border := colGlassBorder
+				if i == popupSelected {
+					bg = colGlassSel
+				}
+				if isActive {
+					bg = argb(76, 255, 255, 255)
+					border = argb(195, 255, 255, 255)
+				}
+				if isMulti {
+					bg = argb(84, 72, 162, 255)
+					border = argb(225, 130, 200, 255)
+				}
+				if i == popupDown {
+					bg = argb(112, 255, 255, 255)
+					border = argb(235, 255, 255, 255)
 				}
 				cv.fillRound(float64(x+sc(4)), float64(y+sc(4)), float64(x+g.cellW-sc(4)), float64(y+g.cellH-sc(2)), float64(sc(13)), bg)
 				cv.strokeRound(float64(x+sc(4))+0.5, float64(y+sc(4))+0.5, float64(x+g.cellW-sc(4))-0.5, float64(y+g.cellH-sc(2))-0.5, float64(sc(13)), 1.2, border)
@@ -931,17 +1659,26 @@ func renderPopup() {
 				cv.fillRound(float64(ix+sc(7)), float64(iy+sc(7)), float64(ix+T-sc(7)), float64(iy+T-sc(7)), float64(sc(10)), argb(36, 255, 255, 255))
 				cv.strokeRound(float64(ix+sc(7))+0.5, float64(iy+sc(7))+0.5, float64(ix+T-sc(7))-0.5, float64(iy+T-sc(7))-0.5, float64(sc(10)), 1.0, colGlassHair)
 			}
+			if isMulti {
+				drawMultiCheckBadge(cv, float64(x+g.cellW-sc(16)), float64(y+sc(16)))
+			} else if popupSelectMode {
+				drawUncheckedBadge(cv, float64(x+g.cellW-sc(16)), float64(y+sc(16)))
+			}
 			cv.drawText(it.Name, x+sc(6), iy+T+sc(5), x+g.cellW-sc(6), y+g.cellH-sc(4), fontName, colTextWhite, 165,
 				DT_CENTER|DT_WORDBREAK|DT_EDITCONTROL|DT_END_ELLIPSIS)
 		}
 	}
+	if popupBoxActive {
+		drawSelectionBox(cv, popupBoxX0, popupBoxY0, popupBoxX1, popupBoxY1)
+	}
 	cv.resetClip()
 
-	if g.rows > g.visRows {
-		total, view := float64(g.rows*g.cellH), float64(g.visRows*g.cellH)
+	if ms := maxScroll(); ms > 0 {
+		view := float64(g.visRows * g.cellH)
+		total := view + ms
 		track := view - float64(sc(20))
 		th := math.Max(track*view/total, float64(sc(32)))
-		ty := float64(g.header+sc(10)) + (track-th)*popupScroll/(total-view)
+		ty := float64(g.header+sc(10)) + (track-th)*popupScroll/ms
 		cv.fillRound(float64(w-sc(9)), ty, float64(w-sc(5)), ty+th, float64(sc(2)), colScrollBar)
 	}
 	cv.presentLayered(popupHwnd)

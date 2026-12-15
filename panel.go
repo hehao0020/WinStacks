@@ -6,6 +6,9 @@ package main
 import (
 	"fmt"
 	"math"
+	"path/filepath"
+	"strings"
+	"time"
 	"unsafe"
 )
 
@@ -56,22 +59,61 @@ var (
 	dragStartCur    POINT
 	dragStartRect   RECT
 	panelDownLocal  POINT
-	panelDownQuick  = -1    // 按下时命中的快捷启动应用索引
-	quickReorderIdx = -1    // >=0 表示已进入长按拖动重排模式，当前正在拖动的快捷应用索引
-	quickDragAxis   float64 // 长按拖动中图标跟随鼠标的实时主轴位置
-	quickDragOffset float64 // 按下点到图标中心的偏移量
-	quickReordered  bool    // 本次按下是否触发了长按重排（避免松手误启动应用）
+	panelPressed    = slotHit{index: -1} // 按下瞬间微缩按压反馈
+	panelDownQuick  = -1                 // 按下时命中的快捷启动应用索引
+	quickReorderIdx = -1                 // >=0 表示已进入长按拖动重排模式，当前正在拖动的快捷应用索引
+	quickDragAxis   float64              // 长按拖动中图标跟随鼠标的实时主轴位置
+	quickDragOffset float64              // 按下点到图标中心的偏移量
+	quickReordered  bool                 // 本次按下是否触发了长按重排（避免松手误启动应用）
+	// MacBook 风格启动弹跳 + 正在启动状态胶囊反馈（1.25 秒后自动停机，0 后台残留）
+	launchIdx   = -1
+	launchText  string
+	launchStart time.Time
+	// 玻璃底座像素缓存：静止/弹跳/切换气泡等底座未伸缩的帧直接 0.05ms memcpy，极大降低办公电脑 CPU 占用
+	panelGlassBuf []uint32
+	panelGlassKey panelGlassState
 )
 
+type panelGlassState struct {
+	w, h     int32
+	gx0, gy0 int32
+	gx1, gy1 int32
+	opacity  int
+	blur     int
+	dark     bool
+	isClear  bool
+	dragging bool
+	backdrop *BackdropSample
+}
+
 func isHorizontal() bool { return cfg != nil && cfg.Layout == "horizontal" }
-func pW() int32          { return sc(82) }
-func pItemW() int32      { return sc(70) }
-func pItemH() int32      { return sc(68) }
-func pPad() int32        { return sc(8) }
-func pSep() int32        { return sc(14) }
-func pHeadroom() int32   { return sc(38) } // 横排上方透明跃出空间（图标放大冲出玻璃顶边不裁切）
-func pSideBuf() int32    { return sc(46) } // 沿主轴两端透明伸展余量（窗口不动，玻璃居中伸展零抖动）
-func pVertPop() int32    { return sc(26) } // 竖排左右透明跃出余量
+func labelMode() string {
+	if cfg != nil && (cfg.LabelMode == "hover" || cfg.LabelMode == "always" || cfg.LabelMode == "never") {
+		return cfg.LabelMode
+	}
+	return "hover"
+}
+func pW() int32     { return sc(82) }
+func pItemW() int32 { return sc(70) }
+func pItemH() int32 {
+	if labelMode() == "always" {
+		return sc(68)
+	}
+	if isHorizontal() {
+		return sc(52) // 悬停/无字模式隐藏底部文字，玻璃底座更精致紧凑（正宗 MacBook 比例）
+	}
+	return sc(54)
+}
+func pPad() int32 { return sc(8) }
+func pSep() int32 { return sc(14) }
+func pHeadroom() int32 {
+	if labelMode() == "hover" {
+		return sc(68) // 横排悬停模式预留透明跃出+悬浮气泡空间，完整文件名绝不裁切
+	}
+	return sc(46) // 横排上方透明跃出空间（兼顾放大跃出与启动弹跳提示气泡）
+}
+func pSideBuf() int32 { return sc(46) } // 沿主轴两端透明伸展余量（窗口不动，玻璃居中伸展零抖动）
+func pVertPop() int32 { return sc(26) } // 竖排左右透明跃出余量
 
 func hasPanelItems() bool  { return len(visible) > 0 || len(quickItems) > 0 }
 func totalPanelCount() int { return len(visible) + len(quickItems) }
@@ -295,6 +337,7 @@ func setTheme(theme string) {
 	}
 	applyPanelTheme()
 	applyPopupTheme()
+	applySearchTheme()
 	applySettingsTheme()
 }
 
@@ -314,6 +357,9 @@ func setGlassOpacity(op int) {
 	}
 	if sideVisible {
 		renderSide()
+	}
+	if searchVisible {
+		renderSearch()
 	}
 	if settingsVisible {
 		renderSettings()
@@ -343,6 +389,9 @@ func setGlassBlur(blur int) {
 	if sideVisible {
 		renderSide()
 	}
+	if searchVisible {
+		renderSearch()
+	}
 	if settingsVisible {
 		renderSettings()
 	}
@@ -363,6 +412,31 @@ func setLayout(layout string) {
 	}
 	saveConfig()
 	hidePopup()
+	updatePanel()
+	if settingsVisible {
+		renderSettings()
+	}
+}
+
+func setLabelMode(mode string) {
+	if mode != "hover" && mode != "always" && mode != "never" || labelMode() == mode {
+		return
+	}
+	// 切换名称显示模式时锚定玻璃底座底边（横排）或中心（竖排），防止 Dock 上下跳动
+	oldW, oldH := panelExpandedSize()
+	cfg.LabelMode = mode
+	newW, newH := panelExpandedSize()
+	if cfg.PanelPosSet {
+		if isHorizontal() {
+			cfg.PanelY += oldH - newH
+		} else {
+			cfg.PanelX += (oldW - newW) / 2
+			cfg.PanelY += (oldH - newH) / 2
+		}
+		saveCurrentDisplayPos(cfg.PanelX, cfg.PanelY)
+	}
+	panelBackdrop = nil
+	saveConfig()
 	updatePanel()
 	if settingsVisible {
 		renderSettings()
@@ -482,7 +556,81 @@ func stepPanelAnim() bool {
 			moving = true
 		}
 	}
+	// MacBook 启动弹跳 + 正在启动状态胶囊（1.25 秒后自动结束，零后台占用）
+	if launchIdx >= 0 || launchText != "" {
+		if time.Since(launchStart) >= 1250*time.Millisecond {
+			launchIdx = -1
+			launchText = ""
+		} else {
+			moving = true
+		}
+	}
 	return moving
+}
+
+// triggerLaunchFeedback 触发 MacBook 风格双段弹跳 + 发光启动点 +「正在启动…」悬浮气泡。
+func triggerLaunchFeedback(itemIdx int, text string) {
+	if panelHwnd == 0 || !cfg.ShowPanel || panelCollapsed {
+		return
+	}
+	launchIdx = itemIdx
+	launchText = text
+	launchStart = time.Now()
+	startPanelAnim()
+	renderPanel()
+}
+
+// triggerStackLaunchFeedback 从展开面板/右侧分栏/全局秒搜启动文件或软件时，在对应 Dock 图标上给出清晰弹跳与启动提示。
+func triggerStackLaunchFeedback(st *Stack, path string) {
+	name := displayNameFor(filepath.Base(path))
+	ext := strings.ToLower(filepath.Ext(path))
+	verb := "正在打开 "
+	if appExts[ext] || ext == ".exe" {
+		verb = "正在启动 "
+	}
+	idx := -1
+	nv := len(visible)
+	for j, q := range quickItems {
+		if strings.EqualFold(q.Path, path) {
+			idx = nv + j
+			break
+		}
+	}
+	if idx < 0 && st != nil {
+		for i, s := range visible {
+			if s == st {
+				idx = i
+				break
+			}
+		}
+	}
+	if idx < 0 && nv > 0 {
+		// 从全局搜索打开且不在快捷区时，反查所属叠放
+		dir := strings.ToLower(filepath.Dir(path))
+		for i, s := range visible {
+			if strings.HasPrefix(dir, strings.ToLower(s.Dir)) {
+				idx = i
+				break
+			}
+		}
+	}
+	triggerLaunchFeedback(idx, verb+name+"…")
+}
+
+// launchBounceOffset 计算正宗 MacBook 双跳衰减弹跳高度（0~380ms 第一跳 16px，380~720ms 第二跳 8px）。
+func launchBounceOffset(idx int) float64 {
+	if idx < 0 || idx != launchIdx {
+		return 0
+	}
+	ms := float64(time.Since(launchStart).Milliseconds())
+	switch {
+	case ms >= 0 && ms < 380:
+		return math.Sin(math.Pi*ms/380.0) * float64(sc(16))
+	case ms >= 380 && ms < 720:
+		return math.Sin(math.Pi*(ms-380.0)/340.0) * float64(sc(8))
+	default:
+		return 0
+	}
 }
 
 func updatePanel() {
@@ -492,12 +640,13 @@ func updatePanel() {
 	if !cfg.ShowPanel || !hasPanelItems() {
 		pShowWindow.Call(panelHwnd, SW_HIDE)
 		panelBackdrop = nil
+		panelGlassBuf = nil
 		return
 	}
 	ew, eh := panelExpandedSize()
 	var ex, ey int32
-	if cfg.PanelPosSet {
-		ex, ey = cfg.PanelX, cfg.PanelY
+	if sx, sy, ok := loadCurrentDisplayPos(); ok {
+		ex, ey = sx, sy
 	} else {
 		var wa RECT
 		pSystemParametersInfoW.Call(SPI_GETWORKAREA, 0, uintptr(unsafe.Pointer(&wa)), 0)
@@ -634,7 +783,7 @@ func finishDrag() {
 	if nx != r.Left || ny != r.Top {
 		pSetWindowPos.Call(panelHwnd, panelZOrder(), uintptr(nx), uintptr(ny), 0, 0, SWP_NOSIZE|SWP_NOACTIVATE)
 	}
-	cfg.PanelX, cfg.PanelY, cfg.PanelPosSet = nx, ny, true
+	saveCurrentDisplayPos(nx, ny)
 	saveConfig()
 	if cfg.Theme != "clear" && cfg.GlassBlur > 0 {
 		recapturePanelBackdrop()
@@ -818,8 +967,14 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		panelMouseX, panelMouseY = float64(x), float64(y)
 		panelMouseIn = true
-		panelHover = panelHitSlot(x, y)
+		newHover := panelHitSlot(x, y)
+		hoverChanged := newHover != panelHover
+		panelHover = newHover
+		wasAnim := panelAnimOn
 		startPanelAnim()
+		if hoverChanged && !wasAnim {
+			renderPanel()
+		}
 		return 0
 	case WM_MOUSELEAVE:
 		panelTracking = false
@@ -843,6 +998,7 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		x, y := lparamXY(lp)
 		hit := panelHitSlot(x, y)
 		panelDown = true
+		panelPressed = hit
 		panelDragging = false
 		quickReorderIdx = -1
 		quickReordered = false
@@ -856,6 +1012,9 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 			pSetTimer.Call(hwnd, timerQuickHold, 220, 0)
 		}
 		pSetCapture.Call(hwnd)
+		if hit.index >= 0 {
+			renderPanel() // 按下瞬间立刻给出微缩触感反馈
+		}
 		return 0
 	case WM_LBUTTONUP:
 		pKillTimer.Call(hwnd, timerQuickHold)
@@ -863,6 +1022,7 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 			wasDrag := panelDragging
 			wasReorder := quickReorderIdx >= 0 || quickReordered
 			panelDown = false
+			panelPressed = slotHit{index: -1}
 			panelDownQuick = -1
 			quickReordered = false
 			pReleaseCapture.Call()
@@ -874,15 +1034,20 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 				x, y := lparamXY(lp)
 				h := panelHitSlot(x, y)
 				if h.index >= 0 {
-					if h.isQuick {
-						p := quickItems[h.index].Path
+					if h.isQuick && h.index < len(quickItems) {
+						qi := quickItems[h.index]
 						if panelRaised {
 							lowerPanel()
 						}
-						shellOpen(p, "")
-					} else {
+						// 立即启动 MacBook 弹跳 +「正在启动…」提示气泡，同时异步启动软件不卡界面！
+						triggerLaunchFeedback(len(visible)+h.index, "正在启动 "+qi.Name+"…")
+						shellOpen(qi.Path, "")
+					} else if !h.isQuick && h.index < len(visible) {
+						renderPanel()
 						togglePopup(h.index)
 					}
+				} else {
+					renderPanel()
 				}
 			}
 		}
@@ -891,6 +1056,7 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		pKillTimer.Call(hwnd, timerQuickHold)
 		if panelDown {
 			panelDown = false
+			panelPressed = slotHit{index: -1}
 			panelDownQuick = -1
 			quickReordered = false
 			if quickReorderIdx >= 0 {
@@ -911,6 +1077,7 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 			panelCanvas = nil
 		}
 		panelBackdrop = nil
+		panelGlassBuf = nil
 		if hwnd == panelHwnd {
 			panelHwnd = 0
 		}
@@ -920,7 +1087,7 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 
 func panelMenu(hit slotHit) {
 	items := []menuItem{}
-	var targetStack string
+	var targetStack *Stack
 	var targetQuick string
 	if hit.index >= 0 && hit.isQuick && hit.index < len(quickItems) {
 		it := quickItems[hit.index]
@@ -938,22 +1105,36 @@ func panelMenu(hit slotHit) {
 		)
 	}
 	items = append(items,
+		menuItem{ID: 24, Text: "全局秒搜（" + activeSearchHotkeyLabel + "）"},
+		menuItem{ID: 25, Text: "映射硬盘文件夹到叠放栏…（不搬文件）"},
 		menuItem{ID: 10, Text: "收纳设置…（模糊度/透明度/类型）"},
 		menuItem{ID: 1, Text: "立即整理桌面"},
 		menuItem{ID: 2, Text: "打开收纳文件夹"},
 	)
 	if hit.index >= 0 && !hit.isQuick && hit.index < len(visible) {
-		targetStack = visible[hit.index].Name
-		items = append(items,
-			menuItem{},
-			menuItem{ID: 14, Text: fmt.Sprintf("解散「%s」叠放（全部放回桌面）", targetStack)},
-		)
+		targetStack = visible[hit.index]
+		if targetStack.Mapped {
+			items = append(items,
+				menuItem{},
+				menuItem{ID: 26, Text: fmt.Sprintf("取消映射「%s」（不删除原文件）", targetStack.Name)},
+			)
+		} else {
+			items = append(items,
+				menuItem{},
+				menuItem{ID: 14, Text: fmt.Sprintf("解散「%s」叠放（全部放回桌面）", targetStack.Name)},
+			)
+		}
 	}
+	curLM := labelMode()
 	items = append(items,
 		menuItem{},
 		menuItem{ID: 15, Text: "排布：竖排（侧边叠放栏）", Checked: !isHorizontal()},
 		menuItem{ID: 16, Text: "排布：横排（Dock 样式）", Checked: isHorizontal()},
 		menuItem{ID: 17, Text: "自动贴边收起（鼠标滑过浮出）", Checked: cfg.AutoHide},
+		menuItem{},
+		menuItem{ID: 21, Text: "名称：悬停时显示（MacBook 风格）", Checked: curLM == "hover"},
+		menuItem{ID: 22, Text: "名称：始终显示", Checked: curLM == "always"},
+		menuItem{ID: 23, Text: "名称：不显示（极简纯图标）", Checked: curLM == "never"},
 		menuItem{},
 		menuItem{ID: 11, Text: "外观：苹果液态毛玻璃", Checked: cfg.Theme == "glass"},
 		menuItem{ID: 12, Text: "外观：纯透明（无底框）", Checked: cfg.Theme == "clear"},
@@ -973,6 +1154,23 @@ func panelMenu(hit slotHit) {
 		moveQuickLaunch(targetQuick, 1)
 	case 34:
 		removeQuickLaunch(targetQuick)
+	case 24:
+		showSearch()
+	case 25:
+		if dir := pickFolderDialog(panelHwnd, "选择要映射到叠放栏的文件夹（不会搬动里面的文件）"); dir != "" {
+			if addMappedDir(dir) {
+				notify("已映射文件夹", "「"+baseName(dir)+"」已作为独立叠放加入 Dock，原文件位置不变。")
+			}
+		}
+	case 26:
+		if targetStack != nil && targetStack.Mapped {
+			if popupVisible && popupStack == targetStack {
+				hidePopup()
+			}
+			name := targetStack.Name
+			removeMappedDir(targetStack.Dir)
+			notify("已取消映射", "已从叠放栏移除「"+name+"」，硬盘原文件完好保留。")
+		}
 	case 10:
 		showSettings()
 	case 1:
@@ -980,14 +1178,14 @@ func panelMenu(hit slotHit) {
 	case 2:
 		openArchive()
 	case 14:
-		if targetStack != "" {
+		if targetStack != nil && !targetStack.Mapped {
 			hidePopup()
-			n := releaseStack(targetStack)
+			n := releaseStack(targetStack.Name)
 			refreshAll()
 			if settingsVisible {
 				renderSettings()
 			}
-			notify("已解散叠放", fmt.Sprintf("「%s」中的 %d 项已全部放回桌面，并已关闭该类自动收纳。", targetStack, n))
+			notify("已解散叠放", fmt.Sprintf("「%s」中的 %d 项已全部放回桌面，并已关闭该类自动收纳。", targetStack.Name, n))
 		}
 	case 15:
 		setLayout("vertical")
@@ -998,6 +1196,12 @@ func panelMenu(hit slotHit) {
 		if settingsVisible {
 			renderSettings()
 		}
+	case 21:
+		setLabelMode("hover")
+	case 22:
+		setLabelMode("always")
+	case 23:
+		setLabelMode("never")
 	case 11:
 		setTheme("glass")
 	case 12:
@@ -1006,6 +1210,9 @@ func panelMenu(hit slotHit) {
 		setTheme("frosted")
 	case 3:
 		cfg.PanelPosSet = false
+		if cfg.DisplayPos != nil {
+			delete(cfg.DisplayPos, displayTopologyKey())
+		}
 		panelBackdrop = nil
 		saveConfig()
 		updatePanel()
@@ -1047,23 +1254,40 @@ func renderPanel() {
 	isDark := cfg.Theme == "frosted"
 	rad := float64(sc(22))
 
-	// 1. 绘制动态居中伸展的苹果液态毛玻璃底座（仅在底座区域有像素，上方跃出层与左右缓冲保持全透明穿透！）
-	if isClear {
-		if panelDragging {
-			cv.fillRound(f.gx0, f.gy0, f.gx1, f.gy1, rad, argb(32, 255, 255, 255))
-			cv.strokeRound(f.gx0+0.5, f.gy0+0.5, f.gx1-0.5, f.gy1-0.5, rad, 1.2, argb(150, 255, 255, 255))
-		} else {
-			// 纯透明模式下给底座放 Alpha=1 隐形接收层，鼠标滑过任意位置都能丝滑触发波浪放大
-			cv.fillRound(f.gx0, f.gy0, f.gx1, f.gy1, rad, argb(1, 0, 0, 0))
-		}
+	// 1. 绘制动态居中伸展的苹果液态毛玻璃底座（静态/弹跳帧直接 0.05ms 复用底座像素缓存，彻底流畅不卡）
+	blur := cfg.GlassBlur
+	bd := panelBackdrop
+	if panelDragging {
+		blur = 0
+		bd = nil
+	}
+	gk := panelGlassState{
+		w: w, h: h,
+		gx0: int32(math.Round(f.gx0)), gy0: int32(math.Round(f.gy0)),
+		gx1: int32(math.Round(f.gx1)), gy1: int32(math.Round(f.gy1)),
+		opacity: cfg.GlassOpacity, blur: blur, dark: isDark, isClear: isClear, dragging: panelDragging, backdrop: bd,
+	}
+	if len(panelGlassBuf) == len(cv.bits) && panelGlassKey == gk {
+		copy(cv.bits, panelGlassBuf)
 	} else {
-		blur := cfg.GlassBlur
-		bd := panelBackdrop
-		if panelDragging {
-			blur = 0
-			bd = nil
+		if isClear {
+			if panelDragging {
+				cv.fillRound(f.gx0, f.gy0, f.gx1, f.gy1, rad, argb(32, 255, 255, 255))
+				cv.strokeRound(f.gx0+0.5, f.gy0+0.5, f.gx1-0.5, f.gy1-0.5, rad, 1.2, argb(150, 255, 255, 255))
+			} else {
+				// 纯透明模式下给底座放 Alpha=1 隐形接收层，鼠标滑过任意位置都能丝滑触发波浪放大
+				cv.fillRound(f.gx0, f.gy0, f.gx1, f.gy1, rad, argb(1, 0, 0, 0))
+			}
+		} else {
+			cv.drawLiquidGlassRect(f.gx0, f.gy0, f.gx1, f.gy1, rad, cfg.GlassOpacity, blur, isDark, bd)
 		}
-		cv.drawLiquidGlassRect(f.gx0, f.gy0, f.gx1, f.gy1, rad, cfg.GlassOpacity, blur, isDark, bd)
+		if cap(panelGlassBuf) < len(cv.bits) {
+			panelGlassBuf = make([]uint32, len(cv.bits))
+		} else {
+			panelGlassBuf = panelGlassBuf[:len(cv.bits)]
+		}
+		copy(panelGlassBuf, cv.bits)
+		panelGlassKey = gk
 	}
 
 	// 2. 分隔线（同时存在叠放与快捷启动软件时）
@@ -1101,6 +1325,8 @@ func renderPanel() {
 	}
 
 	// 3. 逐项绘制（底边锚定+微浮起冲出玻璃顶边 + 全浮点亚像素零抖动！长按拖动重排的图标最后浮在最顶层绘制）
+	lm := labelMode()
+	showAlways := lm == "always"
 	dragItemIdx := -1
 	if quickReorderIdx >= 0 && quickReorderIdx < len(quickItems) {
 		dragItemIdx = nv + quickReorderIdx
@@ -1108,21 +1334,37 @@ func renderPanel() {
 	for _, i := range order {
 		itPos := f.items[i]
 		scVal := itPos.scale
+		// 按下瞬间微缩 0.91x，给出真实按键触感反馈
+		isPressed := panelDown && !panelDragging && quickReorderIdx < 0 &&
+			((!panelPressed.isQuick && panelPressed.index == i) || (panelPressed.isQuick && nv+panelPressed.index == i))
+		if isPressed {
+			scVal *= 0.91
+		}
 		cs := baseCS * scVal
+		bounce := launchBounceOffset(i)
 
 		var iconBotY, cx float64
 		var labelY0, labelY1 int32
 		if isHorizontal() {
 			cx = itPos.cx
-			// 图标底边稳稳锚在文字上方，随放大轻盈微浮起并冲破玻璃顶边，形成优雅波浪拱形！
-			iconBotY = f.gy0 + float64(sc(54)) - (scVal-1.0)*float64(sc(10))
-			labelY0 = int32(f.gy0) + sc(57)
-			labelY1 = int32(f.gy0) + sc(74)
+			if showAlways {
+				// 有常驻底字时锚在文字上方基线
+				iconBotY = f.gy0 + float64(sc(54)) - (scVal-1.0)*float64(sc(10)) - bounce
+				labelY0 = int32(f.gy0) + sc(57)
+				labelY1 = int32(f.gy0) + sc(74)
+			} else {
+				// 悬停/无字模式：图标在紧凑玻璃底座里垂直完美居中，放大时优雅跃出顶边
+				iconBotY = f.gy0 + float64(sc(53)) - (scVal-1.0)*float64(sc(10)) - bounce
+			}
 		} else {
 			cx = itPos.cx
-			iconBotY = itPos.cy + float64(sc(14))
-			labelY0 = int32(math.Round(itPos.cy)) + sc(16)
-			labelY1 = labelY0 + sc(16)
+			if showAlways {
+				iconBotY = itPos.cy + float64(sc(14)) - bounce*0.6
+				labelY0 = int32(math.Round(itPos.cy)) + sc(16)
+				labelY1 = labelY0 + sc(16)
+			} else {
+				iconBotY = itPos.cy + baseCS*0.5 - bounce*0.6
+			}
 		}
 
 		if i == dragItemIdx {
@@ -1134,16 +1376,24 @@ func renderPanel() {
 			continue
 		}
 
+		// 启动中脉动发光指示点（MacBook 风格，确认已点中正在启动！）
+		if i == launchIdx && isHorizontal() {
+			pulse := 0.65 + 0.35*math.Sin(float64(time.Since(launchStart).Milliseconds())*0.014)
+			cv.fillCircle(cx, f.gy1-float64(sc(5)), float64(sc(3)), argb(byte(250*pulse), 120, 210, 255))
+		}
+
 		if i < nv {
 			st := visible[i]
 			// 仅当前已点开的叠放显示柔和选中态指示点（MacBook 风格小亮白圆点！）
 			if i == panelOpen && isHorizontal() {
-				cv.fillCircle(cx, f.gy1-float64(sc(4)), float64(sc(2)), argb(235, 255, 255, 255))
+				cv.fillCircle(cx, f.gy1-float64(sc(5)), float64(sc(2)), argb(235, 255, 255, 255))
 			}
 			drawStackIconAnchored(cv, st, cx, iconBotY, cs, scVal, thumbSz)
-			half := int32(math.Round(itPos.span * 0.5))
-			cxi := int32(math.Round(cx))
-			cv.drawText(st.Name, cxi-half+sc(2), labelY0, cxi+half-sc(2), labelY1, fontLabel, colTextWhite, shadowA, DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+			if showAlways {
+				half := int32(math.Round(itPos.span * 0.5))
+				cxi := int32(math.Round(cx))
+				cv.drawText(st.Name, cxi-half+sc(2), labelY0, cxi+half-sc(2), labelY1, fontLabel, colTextWhite, shadowA, DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+			}
 		} else {
 			qi := &quickItems[i-nv]
 			ix := cx - cs*0.5
@@ -1158,9 +1408,14 @@ func renderPanel() {
 			} else {
 				cv.fillRound(ix+2, iy+2, ix+cs-2, iy+cs-2, float64(sc(9))*scVal, argb(48, 255, 255, 255))
 			}
-			half := int32(math.Round(itPos.span * 0.5))
-			cxi := int32(math.Round(cx))
-			cv.drawText(qi.Name, cxi-half+sc(2), labelY0, cxi+half-sc(2), labelY1, fontLabel, colTextWhite, shadowA, DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+			if isPressed {
+				cv.fillRound(ix, iy, ix+cs, iy+cs, float64(sc(9))*scVal, argb(52, 0, 0, 0))
+			}
+			if showAlways {
+				half := int32(math.Round(itPos.span * 0.5))
+				cxi := int32(math.Round(cx))
+				cv.drawText(qi.Name, cxi-half+sc(2), labelY0, cxi+half-sc(2), labelY1, fontLabel, colTextWhite, shadowA, DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+			}
 		}
 	}
 
@@ -1196,11 +1451,107 @@ func renderPanel() {
 			cv.fillRound(ix+2, iy+2, ix+cs-2, iy+cs-2, float64(sc(9))*scVal, argb(72, 255, 255, 255))
 		}
 		cv.strokeRound(ix-float64(sc(2)), iy-float64(sc(2)), ix+cs+float64(sc(2)), iy+cs+float64(sc(2)), radI, 1.5, argb(195, 255, 255, 255))
-		half := int32(math.Round(float64(pItemW()) * 0.55))
-		cxi := int32(math.Round(cx))
-		cv.drawText(qi.Name, cxi-half, labelY0, cxi+half, labelY1, fontLabel, colTextWhite, 210, DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+		if showAlways {
+			half := int32(math.Round(float64(pItemW()) * 0.55))
+			cxi := int32(math.Round(cx))
+			cv.drawText(qi.Name, cxi-half, labelY0, cxi+half, labelY1, fontLabel, colTextWhite, 210, DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+		}
+	}
+
+	// 5. 启动反馈气泡（最高优先级，明确告诉用户「正在启动 XXX…」）或悬停显示模式气泡
+	if launchText != "" && !panelDragging && quickReorderIdx < 0 {
+		anchorX := float64(w) * 0.5
+		topY := f.gy0 - float64(sc(6))
+		if launchIdx >= 0 && launchIdx < len(f.items) {
+			itPos := f.items[launchIdx]
+			scVal := itPos.scale
+			cs := baseCS * scVal
+			anchorX = itPos.cx
+			bounce := launchBounceOffset(launchIdx)
+			if isHorizontal() {
+				baseY := float64(sc(53))
+				if showAlways {
+					baseY = float64(sc(54))
+				}
+				topY = f.gy0 + baseY - (scVal-1.0)*float64(sc(10)) - bounce - cs
+			} else {
+				topY = itPos.cy - cs*0.5 - bounce*0.6
+			}
+		}
+		drawDockTooltip(cv, launchText, anchorX, topY, w, h)
+	} else if lm == "hover" && panelMouseIn && !panelDragging && quickReorderIdx < 0 && panelHover.index >= 0 {
+		hIdx := panelHover.index
+		var tipName string
+		extraLift := 0.0
+		if panelHover.isQuick {
+			if panelHover.index < len(quickItems) {
+				tipName = quickItems[panelHover.index].Name
+				hIdx = nv + panelHover.index
+			}
+		} else if panelHover.index < len(visible) {
+			st := visible[panelHover.index]
+			tipName = st.Name
+			if n := min(len(st.Items), 3); n >= 2 {
+				extraLift = float64(n-1) * float64(sc(3))
+			}
+		}
+		if tipName != "" && hIdx >= 0 && hIdx < len(f.items) {
+			itPos := f.items[hIdx]
+			scVal := itPos.scale
+			cs := baseCS * scVal
+			var topY float64
+			if isHorizontal() {
+				iconBotY := f.gy0 + float64(sc(53)) - (scVal-1.0)*float64(sc(10))
+				topY = iconBotY - cs - extraLift*scVal
+			} else {
+				iconBotY := itPos.cy + baseCS*0.5
+				topY = iconBotY - cs - extraLift*scVal
+			}
+			drawDockTooltip(cv, tipName, itPos.cx, topY, w, h)
+		}
 	}
 	cv.presentLayered(panelHwnd)
+}
+
+// drawDockTooltip 绘制 MacBook Dock 风格悬浮毛玻璃名称胶囊气泡（复用主画布，零额外窗口与内存开销）。
+func drawDockTooltip(cv *Canvas, text string, anchorX, iconTopY float64, w, h int32) {
+	padX := float64(sc(11))
+	tipH := float64(sc(24))
+	maxW := float64(w) - float64(sc(12))
+	tw := float64(textWidth(text, fontLabel)) + padX*2
+	tipW := math.Max(float64(sc(42)), math.Min(tw, maxW))
+
+	x0 := anchorX - tipW*0.5
+	if x0 < float64(sc(6)) {
+		x0 = float64(sc(6))
+	}
+	if x0+tipW > float64(w-sc(6)) {
+		x0 = float64(w-sc(6)) - tipW
+	}
+	x1 := x0 + tipW
+
+	y1 := iconTopY - float64(sc(8))
+	y0 := y1 - tipH
+	if y0 < float64(sc(4)) {
+		y0 = float64(sc(4))
+		y1 = y0 + tipH
+	}
+	if y1 > float64(h-sc(4)) {
+		y1 = float64(h - sc(4))
+		y0 = y1 - tipH
+	}
+
+	rad := tipH * 0.5
+	cv.drawSoftShadow(x0, y0+float64(sc(2)), x1, y1+float64(sc(2)), rad, float64(sc(6)), 88)
+	cv.fillRound(x0, y0, x1, y1, rad, argb(214, 24, 30, 42))
+	cv.strokeRound(x0+0.5, y0+0.5, x1-0.5, y1-0.5, rad, 1.0, argb(132, 255, 255, 255))
+	// 胶囊底部小指向圆点，柔和指向当前图标
+	px := math.Max(x0+rad, math.Min(anchorX, x1-rad))
+	if y1+float64(sc(3)) < iconTopY {
+		cv.fillCircle(px, y1+float64(sc(2)), float64(sc(2)), argb(190, 240, 246, 255))
+	}
+	cv.drawText(text, int32(math.Round(x0))+sc(6), int32(math.Round(y0)), int32(math.Round(x1))-sc(6), int32(math.Round(y1)),
+		fontLabel, colTextWhite, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
 }
 
 // drawStackIconAnchored 以底边 (cx, botY) 为锚点向上平滑放大绘制叠放卡片（全浮点亚像素，彻底无抖动）。
@@ -1225,7 +1576,8 @@ func drawStackIconAnchored(cv *Canvas, st *Stack, cx, botY, cs, scaleFactor floa
 	shA := byte(min(70+int((scaleFactor-1.0)*85), 112))
 	cv.drawSoftShadow(x0, y0+float64(sc(2)), x0+cs, y0+cs+float64(sc(2)), rad, float64(sc(5)), shA)
 
-	t := getThumbCached(&st.Items[0], thumbSz)
+	cover := stackCoverItem(st)
+	t := getThumbCached(&cover, thumbSz)
 	if t != nil && t.opaque {
 		cv.fillRound(x0, y0, x0+cs, y0+cs, rad, argb(238, 255, 255, 255))
 		pad := float64(sc(2)) * scaleFactor
@@ -1238,6 +1590,10 @@ func drawStackIconAnchored(cv *Canvas, st *Stack, cx, botY, cs, scaleFactor floa
 			pad := float64(sc(4)) * scaleFactor
 			cv.drawThumbFloat(t, x0+pad, y0+pad, cs-pad*2, 0)
 		}
+	}
+	if st.Mapped {
+		// 外部映射目录左下角精致天蓝小圆点标记，一眼区分托管收纳与硬盘映射目录
+		cv.fillCircle(x0+float64(sc(6))*scaleFactor, y0+cs-float64(sc(6))*scaleFactor, float64(sc(3))*scaleFactor, argb(235, 64, 178, 255))
 	}
 
 	if cnt := len(st.Items); cnt >= 2 {

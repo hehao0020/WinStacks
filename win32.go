@@ -171,6 +171,24 @@ type SHELLEXECUTEINFOW struct {
 	HProcess     uintptr
 }
 
+type DROPFILES struct {
+	PFiles uint32
+	Pt     POINT
+	FNC    int32
+	FWide  int32
+}
+
+type BROWSEINFOW struct {
+	HwndOwner      uintptr
+	PidlRoot       uintptr
+	PszDisplayName *uint16
+	LpszTitle      *uint16
+	UlFlags        uint32
+	Lpfn           uintptr
+	LParam         uintptr
+	IImage         int32
+}
+
 const (
 	WM_NULL              = 0x0000
 	WM_DESTROY           = 0x0002
@@ -218,12 +236,26 @@ const (
 	TME_LEAVE        = 2
 	VK_BACK          = 0x08
 	VK_RETURN        = 0x0D
+	VK_CONTROL       = 0x11
 	VK_ESCAPE        = 0x1B
+	VK_SPACE         = 0x20
 	VK_LEFT          = 0x25
 	VK_UP            = 0x26
 	VK_RIGHT         = 0x27
 	VK_DOWN          = 0x28
+	VK_DELETE        = 0x2E
 	VK_OEM_3         = 0xC0 // ` / ~ 键
+	CF_UNICODETEXT   = 13
+	CF_HDROP         = 15
+	GMEM_MOVEABLE    = 0x0002
+	GMEM_ZEROINIT    = 0x0040
+	SM_CXSCREEN      = 0
+	SM_CYSCREEN      = 1
+	SM_XVIRTUALSCR   = 76
+	SM_YVIRTUALSCR   = 77
+	SM_CXVIRTUALSCR  = 78
+	SM_CYVIRTUALSCR  = 79
+	SM_CMONITORS     = 80
 	MOD_ALT          = 0x0001
 	MOD_WIN          = 0x0008
 	MOD_NOREPEAT     = 0x4000
@@ -237,6 +269,7 @@ const (
 	TPM_RETURNCMD    = 0x0100
 	DT_LEFT          = 0x0000
 	DT_CENTER        = 0x0001
+	DT_RIGHT         = 0x0002
 	DT_VCENTER       = 0x0004
 	DT_WORDBREAK     = 0x0010
 	DT_SINGLELINE    = 0x0020
@@ -276,6 +309,7 @@ var (
 	modDwmapi   = syscall.NewLazyDLL("dwmapi.dll")
 	modAdvapi32 = syscall.NewLazyDLL("advapi32.dll")
 	modImm32    = syscall.NewLazyDLL("imm32.dll")
+	modWinHTTP  = syscall.NewLazyDLL("winhttp.dll")
 
 	pRegisterClassExW              = modUser32.NewProc("RegisterClassExW")
 	pCreateWindowExW               = modUser32.NewProc("CreateWindowExW")
@@ -328,6 +362,12 @@ var (
 	pSetWindowCompositionAttribute = modUser32.NewProc("SetWindowCompositionAttribute")
 	pRegisterHotKey                = modUser32.NewProc("RegisterHotKey")
 	pUnregisterHotKey              = modUser32.NewProc("UnregisterHotKey")
+	pGetKeyState                   = modUser32.NewProc("GetKeyState")
+	pOpenClipboard                 = modUser32.NewProc("OpenClipboard")
+	pEmptyClipboard                = modUser32.NewProc("EmptyClipboard")
+	pSetClipboardData              = modUser32.NewProc("SetClipboardData")
+	pGetClipboardData              = modUser32.NewProc("GetClipboardData")
+	pCloseClipboard                = modUser32.NewProc("CloseClipboard")
 
 	pCreateCompatibleDC = modGdi32.NewProc("CreateCompatibleDC")
 	pSelectObject       = modGdi32.NewProc("SelectObject")
@@ -343,16 +383,21 @@ var (
 	pCreateDIBSection   = modGdi32.NewProc("CreateDIBSection")
 	pCreateBitmap       = modGdi32.NewProc("CreateBitmap")
 
-	pShellNotifyIconW            = modShell32.NewProc("Shell_NotifyIconW")
-	pShellExecuteW               = modShell32.NewProc("ShellExecuteW")
-	pShellExecuteExW             = modShell32.NewProc("ShellExecuteExW")
-	pSHGetKnownFolderPath        = modShell32.NewProc("SHGetKnownFolderPath")
-	pSHCreateItemFromParsingName = modShell32.NewProc("SHCreateItemFromParsingName")
-	pSHFileOperationW            = modShell32.NewProc("SHFileOperationW")
-	pDragAcceptFiles             = modShell32.NewProc("DragAcceptFiles")
-	pDragQueryFileW              = modShell32.NewProc("DragQueryFileW")
-	pDragQueryPoint              = modShell32.NewProc("DragQueryPoint")
-	pDragFinish                  = modShell32.NewProc("DragFinish")
+	pShellNotifyIconW                  = modShell32.NewProc("Shell_NotifyIconW")
+	pShellExecuteW                     = modShell32.NewProc("ShellExecuteW")
+	pShellExecuteExW                   = modShell32.NewProc("ShellExecuteExW")
+	pSHGetKnownFolderPath              = modShell32.NewProc("SHGetKnownFolderPath")
+	pSHCreateItemFromParsingName       = modShell32.NewProc("SHCreateItemFromParsingName")
+	pSHFileOperationW                  = modShell32.NewProc("SHFileOperationW")
+	pDragAcceptFiles                   = modShell32.NewProc("DragAcceptFiles")
+	pDragQueryFileW                    = modShell32.NewProc("DragQueryFileW")
+	pDragQueryPoint                    = modShell32.NewProc("DragQueryPoint")
+	pDragFinish                        = modShell32.NewProc("DragFinish")
+	pSHBrowseForFolderW                = modShell32.NewProc("SHBrowseForFolderW")
+	pSHGetPathFromIDListW              = modShell32.NewProc("SHGetPathFromIDListW")
+	pILCreateFromPathW                 = modShell32.NewProc("ILCreateFromPathW")
+	pILFree                            = modShell32.NewProc("ILFree")
+	pSHCreateShellItemArrayFromIDLists = modShell32.NewProc("SHCreateShellItemArrayFromIDLists")
 
 	pOleInitialize = modOle32.NewProc("OleInitialize")
 	pCoTaskMemFree = modOle32.NewProc("CoTaskMemFree")
@@ -367,8 +412,21 @@ var (
 	pGetCurrentThreadId           = modKernel32.NewProc("GetCurrentThreadId")
 	pSetProcessWorkingSetSize     = modKernel32.NewProc("SetProcessWorkingSetSize")
 	pWideCharToMultiByte          = modKernel32.NewProc("WideCharToMultiByte")
+	pGlobalAlloc                  = modKernel32.NewProc("GlobalAlloc")
+	pGlobalLock                   = modKernel32.NewProc("GlobalLock")
+	pGlobalUnlock                 = modKernel32.NewProc("GlobalUnlock")
+	pGlobalFree                   = modKernel32.NewProc("GlobalFree")
 
 	pImmDisableIME = modImm32.NewProc("ImmDisableIME")
+
+	pWinHttpOpen            = modWinHTTP.NewProc("WinHttpOpen")
+	pWinHttpConnect         = modWinHTTP.NewProc("WinHttpConnect")
+	pWinHttpOpenRequest     = modWinHTTP.NewProc("WinHttpOpenRequest")
+	pWinHttpSetOption       = modWinHTTP.NewProc("WinHttpSetOption")
+	pWinHttpSendRequest     = modWinHTTP.NewProc("WinHttpSendRequest")
+	pWinHttpReceiveResponse = modWinHTTP.NewProc("WinHttpReceiveResponse")
+	pWinHttpQueryHeaders    = modWinHTTP.NewProc("WinHttpQueryHeaders")
+	pWinHttpCloseHandle     = modWinHTTP.NewProc("WinHttpCloseHandle")
 
 	pDwmSetWindowAttribute = modDwmapi.NewProc("DwmSetWindowAttribute")
 
@@ -480,12 +538,209 @@ func messageBox(text string) {
 	pMessageBoxW.Call(0, uintptr(unsafe.Pointer(u16(text))), uintptr(unsafe.Pointer(u16("桌面叠放"))), 0x40)
 }
 
+// shellOpen 异步启动外部软件或打开文件，彻底避免办公电脑杀软扫描/Office 启动阻塞 UI 主线程造成卡顿。
 func shellOpen(file, params string) {
-	var pp uintptr
-	if params != "" {
-		pp = uintptr(unsafe.Pointer(u16(params)))
+	go func(f, p string) {
+		var pp uintptr
+		if p != "" {
+			pp = uintptr(unsafe.Pointer(u16(p)))
+		}
+		pShellExecuteW.Call(0, uintptr(unsafe.Pointer(u16("open"))), uintptr(unsafe.Pointer(u16(f))), pp, 0, SW_SHOWNORMAL)
+	}(file, params)
+}
+
+// openWithDialog 呼出 Windows 原生「打开方式」弹窗。
+func openWithDialog(path string) {
+	shellOpen("rundll32.exe", `shell32.dll,OpenAs_RunDLL `+path)
+}
+
+// showFileProperties 呼出 Windows 原生文件/文件夹「属性」弹窗。
+func showFileProperties(path string) {
+	sei := SHELLEXECUTEINFOW{
+		FMask:  0x0000000C, // SEE_MASK_INVOKEIDLIST
+		LpVerb: u16("properties"),
+		LpFile: u16(path),
+		NShow:  SW_SHOWNORMAL,
 	}
-	pShellExecuteW.Call(0, uintptr(unsafe.Pointer(u16("open"))), uintptr(unsafe.Pointer(u16(file))), pp, 0, SW_SHOWNORMAL)
+	sei.CbSize = uint32(unsafe.Sizeof(sei))
+	pShellExecuteExW.Call(uintptr(unsafe.Pointer(&sei)))
+}
+
+// pickFolderDialog 弹出原生系统目录选择器，返回选中的文件夹路径（取消返回空字符串）。
+func pickFolderDialog(owner uintptr, title string) string {
+	ensureOLE()
+	var disp [260]uint16
+	bi := BROWSEINFOW{
+		HwndOwner:      owner,
+		PszDisplayName: &disp[0],
+		LpszTitle:      u16(title),
+		UlFlags:        0x00000041, // BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+	}
+	pidl, _, _ := pSHBrowseForFolderW.Call(uintptr(unsafe.Pointer(&bi)))
+	if pidl == 0 {
+		return ""
+	}
+	defer pCoTaskMemFree.Call(pidl)
+	var pathBuf [520]uint16
+	if r, _, _ := pSHGetPathFromIDListW.Call(pidl, uintptr(unsafe.Pointer(&pathBuf[0]))); r != 0 {
+		return syscall.UTF16ToString(pathBuf[:])
+	}
+	return ""
+}
+
+// copyTextToClipboard 将文本写入 Windows 系统剪贴板（零依赖，用于右键「复制完整路径」）。
+func copyTextToClipboard(s string) bool {
+	u := syscall.StringToUTF16(s)
+	nBytes := uintptr(len(u) * 2)
+	hMem, _, _ := pGlobalAlloc.Call(GMEM_MOVEABLE, nBytes)
+	if hMem == 0 {
+		return false
+	}
+	ptr, _, _ := pGlobalLock.Call(hMem)
+	if ptr == 0 {
+		pGlobalFree.Call(hMem)
+		return false
+	}
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u))
+	copy(dst, u)
+	pGlobalUnlock.Call(hMem)
+
+	if r, _, _ := pOpenClipboard.Call(0); r == 0 {
+		pGlobalFree.Call(hMem)
+		return false
+	}
+	pEmptyClipboard.Call()
+	r, _, _ := pSetClipboardData.Call(CF_UNICODETEXT, hMem)
+	pCloseClipboard.Call()
+	if r == 0 {
+		pGlobalFree.Call(hMem)
+		return false
+	}
+	return true
+}
+
+// copyFilesToClipboard 将一个或多个真实文件/文件夹以标准 Windows CF_HDROP 格式写入剪贴板，
+// 支持直接 Ctrl+V 粘贴/上传到 GitHub、微信、钉钉、飞书、资源管理器等任意软件！
+func copyFilesToClipboard(paths []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	var utf16All []uint16
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		utf16All = append(utf16All, syscall.StringToUTF16(p)...)
+	}
+	if len(utf16All) == 0 {
+		return false
+	}
+	utf16All = append(utf16All, 0) // 双 NULL 终止
+
+	hdrSize := unsafe.Sizeof(DROPFILES{})
+	totalBytes := hdrSize + uintptr(len(utf16All)*2)
+	hMem, _, _ := pGlobalAlloc.Call(GMEM_MOVEABLE|GMEM_ZEROINIT, totalBytes)
+	if hMem == 0 {
+		return false
+	}
+	ptr, _, _ := pGlobalLock.Call(hMem)
+	if ptr == 0 {
+		pGlobalFree.Call(hMem)
+		return false
+	}
+	hdr := (*DROPFILES)(unsafe.Pointer(ptr))
+	hdr.PFiles = uint32(hdrSize)
+	hdr.FWide = 1
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr+hdrSize)), len(utf16All))
+	copy(dst, utf16All)
+	pGlobalUnlock.Call(hMem)
+
+	if r, _, _ := pOpenClipboard.Call(0); r == 0 {
+		pGlobalFree.Call(hMem)
+		return false
+	}
+	pEmptyClipboard.Call()
+	r, _, _ := pSetClipboardData.Call(CF_HDROP, hMem)
+	pCloseClipboard.Call()
+	if r == 0 {
+		pGlobalFree.Call(hMem)
+		return false
+	}
+	return true
+}
+
+// readTextFromClipboard 从剪贴板读取纯文本（供内联重命名与搜索框 Ctrl+V 粘贴）。
+func readTextFromClipboard() string {
+	if r, _, _ := pOpenClipboard.Call(0); r == 0 {
+		return ""
+	}
+	defer pCloseClipboard.Call()
+	h, _, _ := pGetClipboardData.Call(CF_UNICODETEXT)
+	if h == 0 {
+		return ""
+	}
+	ptr, _, _ := pGlobalLock.Call(h)
+	if ptr == 0 {
+		return ""
+	}
+	defer pGlobalUnlock.Call(h)
+	return ptrToString(ptr)
+}
+
+func isCtrlDown() bool {
+	r, _, _ := pGetKeyState.Call(VK_CONTROL)
+	return (uint16(r) & 0x8000) != 0
+}
+
+// displayTopologyKey 生成当前显示器拓扑指纹（屏幕数 + 虚拟桌面尺寸 + 主屏分辨率 + DPI + 布局），
+// 外接屏拔插、切换分辨率或改 DPI 时自动记忆并还原对应的 Dock 位置。
+func displayTopologyKey() string {
+	mons, _, _ := pGetSystemMetrics.Call(SM_CMONITORS)
+	cx, _, _ := pGetSystemMetrics.Call(SM_CXSCREEN)
+	cy, _, _ := pGetSystemMetrics.Call(SM_CYSCREEN)
+	vx, _, _ := pGetSystemMetrics.Call(SM_XVIRTUALSCR)
+	vy, _, _ := pGetSystemMetrics.Call(SM_YVIRTUALSCR)
+	vw, _, _ := pGetSystemMetrics.Call(SM_CXVIRTUALSCR)
+	vh, _, _ := pGetSystemMetrics.Call(SM_CYVIRTUALSCR)
+	lay := "v"
+	if isHorizontal() {
+		lay = "h"
+	}
+	return lay + ":" + itoa(int(mons)) + ":" + itoa(int(cx)) + "x" + itoa(int(cy)) + ":" +
+		itoa(int(int32(vx))) + "," + itoa(int(int32(vy))) + ":" + itoa(int(vw)) + "x" + itoa(int(vh)) + "@" + itoa(dpi)
+}
+
+// httpHeadLocation 使用系统原生 winhttp.dll 发一次轻量 HTTPS HEAD 请求并读取重定向 Location（免引入 Go net/http 3.7MB 体积，且自动走系统/公司代理）。
+func httpHeadLocation(host, path, ua string) string {
+	hSes, _, _ := pWinHttpOpen.Call(uintptr(unsafe.Pointer(u16(ua))), 4, 0, 0, 0) // WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+	if hSes == 0 {
+		return ""
+	}
+	defer pWinHttpCloseHandle.Call(hSes)
+	hCon, _, _ := pWinHttpConnect.Call(hSes, uintptr(unsafe.Pointer(u16(host))), 443, 0)
+	if hCon == 0 {
+		return ""
+	}
+	defer pWinHttpCloseHandle.Call(hCon)
+	hReq, _, _ := pWinHttpOpenRequest.Call(hCon, uintptr(unsafe.Pointer(u16("HEAD"))), uintptr(unsafe.Pointer(u16(path))), 0, 0, 0, 0x00800000) // WINHTTP_FLAG_SECURE
+	if hReq == 0 {
+		return ""
+	}
+	defer pWinHttpCloseHandle.Call(hReq)
+	feat := uint32(0x00000002) // WINHTTP_DISABLE_REDIRECTS
+	pWinHttpSetOption.Call(hReq, 63, uintptr(unsafe.Pointer(&feat)), 4)
+	if r, _, _ := pWinHttpSendRequest.Call(hReq, 0, 0, 0, 0, 0, 0); r == 0 {
+		return ""
+	}
+	if r, _, _ := pWinHttpReceiveResponse.Call(hReq, 0); r == 0 {
+		return ""
+	}
+	var buf [520]uint16
+	sz := uint32(len(buf) * 2)
+	if r, _, _ := pWinHttpQueryHeaders.Call(hReq, 33, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&sz)), 0); r == 0 { // WINHTTP_QUERY_LOCATION
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:sz/2])
 }
 
 // shellRunAsWait 通过 Windows 官方 UAC 提权执行程序并等待结束（用户点取消则返回 false）。

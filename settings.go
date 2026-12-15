@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unsafe"
 )
 
@@ -26,6 +27,7 @@ var (
 	opacitySliderR   RECT
 	blurSliderR      RECT
 	activeSlider     string // "" / "opacity" / "blur"
+	lastSliderTick   time.Time
 )
 
 var (
@@ -61,8 +63,8 @@ func settingsSize() (int32, int32) {
 	w := sc(512)
 	nTypes := len(cfg.Categories) + 1
 	rows := (nTypes + 1) / 2
-	// 顶栏(50) + 应用文件夹(92) + 文件类型(22+rows*44+6) + 排布外观双滑块延迟开关(22+36+36+34+34+36+52+8) + 底栏(54)
-	h := sc(50) + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(258) + sc(54)
+	// 顶栏(50) + 应用文件夹(92) + 文件类型(22+rows*44+6) + 排布外观名称双滑块延迟开关(22+36+36+36+34+34+36+52+58+8) + 底栏(54)
+	h := sc(50) + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(352) + sc(54)
 	return w, h
 }
 
@@ -116,7 +118,11 @@ func settingsHit(x, y int32) string {
 	return ""
 }
 
-func updateSliderValue(kind string, x int32) {
+func updateSliderValue(kind string, x int32, force bool) {
+	if !force && time.Since(lastSliderTick) < 16*time.Millisecond {
+		return
+	}
+	lastSliderTick = time.Now()
 	r := opacitySliderR
 	if kind == "blur" {
 		r = blurSliderR
@@ -155,7 +161,7 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case WM_MOUSEMOVE:
 		x, y := lparamXY(lp)
 		if activeSlider != "" {
-			updateSliderValue(activeSlider, x)
+			updateSliderValue(activeSlider, x, false)
 			return 0
 		}
 		if !settingsTracking {
@@ -182,13 +188,13 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 		if hit == "slider:opacity" {
 			activeSlider = "opacity"
 			pSetCapture.Call(hwnd)
-			updateSliderValue("opacity", x)
+			updateSliderValue("opacity", x, true)
 			return 0
 		}
 		if hit == "slider:blur" {
 			activeSlider = "blur"
 			pSetCapture.Call(hwnd)
-			updateSliderValue("blur", x)
+			updateSliderValue("blur", x, true)
 			return 0
 		}
 		if y < sc(48) && hit == "" {
@@ -204,6 +210,8 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case WM_LBUTTONUP:
 		if activeSlider != "" {
+			x, _ := lparamXY(lp)
+			updateSliderValue(activeSlider, x, true)
 			activeSlider = ""
 			pReleaseCapture.Call()
 			saveConfig()
@@ -251,6 +259,18 @@ func handleSettingsClick(id string) {
 		saveConfig()
 		syncHotkey()
 		renderSettings()
+	case id == "toggle:search":
+		cfg.SearchHotkey = boolPtr(!searchHotkeyEnabled())
+		saveConfig()
+		syncHotkey()
+		renderSettings()
+	case id == "btn:mapdir":
+		if dir := pickFolderDialog(settingsHwnd, "选择要映射到叠放栏的文件夹（不会搬动里面的文件）"); dir != "" {
+			if addMappedDir(dir) {
+				notify("已映射文件夹", "「"+baseName(dir)+"」已作为独立叠放加入 Dock，原文件位置不变。")
+			}
+			renderSettings()
+		}
 	case strings.HasPrefix(id, "cat:"):
 		name := strings.TrimPrefix(id, "cat:")
 		for i := range cfg.Categories {
@@ -266,6 +286,9 @@ func handleSettingsClick(id string) {
 		renderSettings()
 	case strings.HasPrefix(id, "layout:"):
 		setLayout(strings.TrimPrefix(id, "layout:"))
+		renderSettings()
+	case strings.HasPrefix(id, "label:"):
+		setLabelMode(strings.TrimPrefix(id, "label:"))
 		renderSettings()
 	case strings.HasPrefix(id, "delay:"):
 		switch strings.TrimPrefix(id, "delay:") {
@@ -296,6 +319,8 @@ func handleSettingsClick(id string) {
 		saveConfig()
 		hideSettings()
 		runCycle(true)
+	case id == "btn:update":
+		checkForUpdatesAsync()
 	}
 }
 
@@ -337,8 +362,8 @@ func renderSettings() {
 	pad := sc(20)
 
 	// ---------- 1. 顶部标题栏 ----------
-	cv.drawText("收纳设置", pad, sc(10), pad+sc(120), sc(36), fontTitle, colTextWhite, 165, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-	cv.drawText("自由定制收纳规则、毛玻璃模糊度与交互习惯", pad+sc(84), sc(12), w-sc(56), sc(36), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText("收纳设置", pad, sc(10), pad+sc(100), sc(36), fontTitle, colTextWhite, 165, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText("定制规则、毛玻璃与交互", pad+sc(84), sc(12), w-sc(168), sc(36), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
 
 	closeR := RECT{w - sc(42), sc(10), w - sc(14), sc(38)}
 	addZone("close", closeR.Left, closeR.Top, closeR.Right, closeR.Bottom)
@@ -346,6 +371,19 @@ func renderSettings() {
 		cv.fillRound(float64(closeR.Left), float64(closeR.Top), float64(closeR.Right), float64(closeR.Bottom), float64(sc(8)), colGlassHover)
 	}
 	cv.drawText("×", closeR.Left, closeR.Top-sc(1), closeR.Right, closeR.Bottom, fontTitle, colTextWhite, 130, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+
+	updLabel := appVersion + " · 检查更新"
+	updW := textWidth(updLabel, fontSmall) + sc(16)
+	updR := RECT{closeR.Left - updW - sc(8), sc(12), closeR.Left - sc(8), sc(36)}
+	addZone("btn:update", updR.Left, updR.Top, updR.Right, updR.Bottom)
+	uBg := argb(28, 255, 255, 255)
+	if settingsHover == "btn:update" {
+		uBg = colGlassHover
+	}
+	cv.fillRound(float64(updR.Left), float64(updR.Top), float64(updR.Right), float64(updR.Bottom), float64(sc(8)), uBg)
+	cv.strokeRound(float64(updR.Left)+0.5, float64(updR.Top)+0.5, float64(updR.Right)-0.5, float64(updR.Bottom)-0.5, float64(sc(8)), 1.0, colGlassHair)
+	cv.drawText(updLabel, updR.Left, updR.Top, updR.Right, updR.Bottom, fontSmall, colTextSub, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+
 	cv.fillRect(pad, sc(47), w-pad, sc(48), colGlassHair)
 
 	y := sc(55)
@@ -426,6 +464,20 @@ func renderSettings() {
 	}
 	y += sc(36)
 
+	// 名称显示方式
+	cv.drawText("名称", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	labels := []struct{ id, label string }{
+		{"label:hover", "悬停显示"},
+		{"label:always", "始终显示"},
+		{"label:never", "不显示"},
+	}
+	curLM := labelMode()
+	for i, lb := range labels {
+		x0 := segX + int32(i)*(segW+segGap)
+		drawPill(cv, addZone, lb.id, x0, y, segW, sc(28), lb.label, "label:"+curLM == lb.id)
+	}
+	y += sc(36)
+
 	// 滑块 1：毛玻璃模糊度 (0% ~ 100%)
 	blurSliderR = drawSliderRow(cv, addZone, "slider:blur", "模糊", pad, segX, w-pad, y, cfg.GlassBlur, activeSlider == "blur")
 	y += sc(34)
@@ -453,10 +505,15 @@ func renderSettings() {
 	}
 	y += sc(36)
 
-	// 两个实用交互开关
+	// 四个实用交互开关/入口
 	hkSub := "按 " + activeHotkeyLabel + " 随时浮出叠放栏"
 	drawToggleCard(cv, addZone, "toggle:autohide", pad, y, cardW, sc(50), "自动贴边收起", "平时收为细光条，滑过浮出", cfg.AutoHide)
-	drawToggleCard(cv, addZone, "toggle:hotkey", pad+cardW+gap, y, cardW, sc(50), "快捷键全局呼出", hkSub, cfg.Hotkey)
+	drawToggleCard(cv, addZone, "toggle:hotkey", pad+cardW+gap, y, cardW, sc(50), "快捷键呼出叠放栏", hkSub, cfg.Hotkey)
+	y += sc(58)
+	sSub := "按 " + activeSearchHotkeyLabel + " 跨全部分类秒搜"
+	drawToggleCard(cv, addZone, "toggle:search", pad, y, cardW, sc(50), "全局秒搜弹窗", sSub, searchHotkeyEnabled())
+	mapSub := fmt.Sprintf("已映射 %d 个目录（点此新增）", len(cfg.MappedDirs))
+	drawToggleCard(cv, addZone, "btn:mapdir", pad+cardW+gap, y, cardW, sc(50), "映射硬盘文件夹…", mapSub, len(cfg.MappedDirs) > 0)
 
 	// ---------- 5. 底部操作栏 ----------
 	footY := h - sc(52)

@@ -15,27 +15,31 @@ import (
 )
 
 const (
+	appVersion      = "v1.3.0"
 	WM_APP_CHANGED  = WM_APP + 1
 	WM_TRAY         = WM_APP + 2
 	WM_APP_SETTINGS = WM_APP + 3
 	WM_APP_THUMB    = WM_APP + 4
 
-	timerOrganize = 1
-	timerRetry    = 2
-	timerTrimMem  = 3
-	hotkeyID      = 1
-	runKey        = `Software\Microsoft\Windows\CurrentVersion\Run`
-	runName       = "WinStacks"
+	timerOrganize  = 1
+	timerRetry     = 2
+	timerTrimMem   = 3
+	hotkeyID       = 1
+	hotkeySearchID = 2
+	runKey         = `Software\Microsoft\Windows\CurrentVersion\Run`
+	runName        = "WinStacks"
 )
 
 var (
-	hInstance         uintptr
-	mainHwnd          uintptr
-	scale             = 1.0
-	trayIcon          uintptr
-	msgTaskbarCreated uintptr
-	testMode          bool
-	activeHotkeyLabel = "Alt + `"
+	hInstance               uintptr
+	mainHwnd                uintptr
+	dpi                     = 96
+	scale                   = 1.0
+	trayIcon                uintptr
+	msgTaskbarCreated       uintptr
+	testMode                bool
+	activeHotkeyLabel       = "Alt + `"
+	activeSearchHotkeyLabel = "Alt + Space"
 )
 
 func main() {
@@ -72,7 +76,8 @@ func main() {
 	}
 
 	pSetProcessDpiAwarenessContext.Call(^uintptr(3)) // PER_MONITOR_AWARE_V2 (-4)
-	if dpi, _, _ := pGetDpiForSystem.Call(); dpi > 0 {
+	if d, _, _ := pGetDpiForSystem.Call(); d > 0 {
+		dpi = int(d)
 		scale = float64(dpi) / 96
 	}
 	hInstance, _, _ = pGetModuleHandleW.Call(0)
@@ -115,6 +120,7 @@ func main() {
 	}
 	createPanel()
 	createPopup()
+	createSearch()
 	trayAdd()
 	syncHotkey()
 
@@ -149,6 +155,7 @@ func main() {
 		pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
 	pUnregisterHotKey.Call(mainHwnd, hotkeyID)
+	pUnregisterHotKey.Call(mainHwnd, hotkeySearchID)
 	trayDelete()
 }
 
@@ -157,16 +164,22 @@ func syncHotkey() {
 		return
 	}
 	pUnregisterHotKey.Call(mainHwnd, hotkeyID)
-	if !cfg.Hotkey {
-		return
+	pUnregisterHotKey.Call(mainHwnd, hotkeySearchID)
+	if cfg.Hotkey {
+		// 首选 Alt + `（左手单手最顺手且不冲突），若被占用自动回退 Win + Alt + D
+		if r, _, _ := pRegisterHotKey.Call(mainHwnd, hotkeyID, MOD_ALT|MOD_NOREPEAT, VK_OEM_3); r != 0 {
+			activeHotkeyLabel = "Alt + `"
+		} else if r, _, _ := pRegisterHotKey.Call(mainHwnd, hotkeyID, MOD_WIN|MOD_ALT|MOD_NOREPEAT, 'D'); r != 0 {
+			activeHotkeyLabel = "Win + Alt + D"
+		}
 	}
-	// 首选 Alt + `（左手单手最顺手且不冲突），若被占用自动回退 Win + Alt + D
-	if r, _, _ := pRegisterHotKey.Call(mainHwnd, hotkeyID, MOD_ALT|MOD_NOREPEAT, VK_OEM_3); r != 0 {
-		activeHotkeyLabel = "Alt + `"
-		return
-	}
-	if r, _, _ := pRegisterHotKey.Call(mainHwnd, hotkeyID, MOD_WIN|MOD_ALT|MOD_NOREPEAT, 'D'); r != 0 {
-		activeHotkeyLabel = "Win + Alt + D"
+	if searchHotkeyEnabled() {
+		// 全局秒搜首选 Alt + Space（Spotlight 手感），若被 PowerToys/uTools 占用自动回退 Win + Alt + S
+		if r, _, _ := pRegisterHotKey.Call(mainHwnd, hotkeySearchID, MOD_ALT|MOD_NOREPEAT, VK_SPACE); r != 0 {
+			activeSearchHotkeyLabel = "Alt + Space"
+		} else if r, _, _ := pRegisterHotKey.Call(mainHwnd, hotkeySearchID, MOD_WIN|MOD_ALT|MOD_NOREPEAT, 'S'); r != 0 {
+			activeSearchHotkeyLabel = "Win + Alt + S"
+		}
 	}
 }
 
@@ -259,13 +272,18 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		if sideVisible {
 			renderSide()
 		}
-		if wp == 1 && !popupVisible && !sideVisible && !settingsVisible {
+		if searchVisible {
+			renderSearch()
+		}
+		if wp == 1 && !popupVisible && !sideVisible && !searchVisible && !settingsVisible {
 			pSetTimer.Call(hwnd, timerTrimMem, 1200, 0)
 		}
 		return 0
 	case WM_HOTKEY:
 		if wp == hotkeyID {
 			toggleRaisePanel()
+		} else if wp == hotkeySearchID {
+			toggleSearch()
 		}
 		return 0
 	case WM_TIMER:
@@ -274,7 +292,7 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		case timerOrganize, timerRetry:
 			runCycle(false)
 		case timerTrimMem:
-			if !popupVisible && !settingsVisible {
+			if !popupVisible && !sideVisible && !searchVisible && !settingsVisible {
 				releaseTextSurf()
 				trimMemory()
 			}
@@ -287,6 +305,11 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case WM_SETTINGCHANGE, WM_DISPLAYCHANGE:
+		if d, _, _ := pGetDpiForSystem.Call(); d > 0 && int(d) != dpi {
+			dpi = int(d)
+			scale = float64(dpi) / 96
+			initFonts()
+		}
 		panelBackdrop = nil
 		updatePanel()
 	case WM_DESTROY:
@@ -321,9 +344,9 @@ func trayAdd() {
 	d.UFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
 	d.UCallbackMessage = WM_TRAY
 	d.HIcon = trayIcon
-	tip := "桌面叠放 · 自动整理桌面"
+	tip := "桌面叠放 " + appVersion + " · 自动整理桌面"
 	if testMode {
-		tip = "桌面叠放（测试模式）"
+		tip = "桌面叠放 " + appVersion + "（测试模式）"
 	}
 	copyUTF16(d.SzTip[:], tip)
 	pShellNotifyIconW.Call(NIM_ADD, uintptr(unsafe.Pointer(&d)))
@@ -347,6 +370,8 @@ func trayMenu() {
 	hidePopup()
 	auto := autostartEnabled()
 	items := []menuItem{
+		{ID: 31, Text: "全局秒搜（" + activeSearchHotkeyLabel + "）"},
+		{ID: 32, Text: "映射硬盘文件夹到叠放栏…"},
 		{ID: 30, Text: "收纳设置…（应用/文件夹/横竖排）"},
 		{ID: 1, Text: "立即整理桌面"},
 		{},
@@ -371,10 +396,21 @@ func trayMenu() {
 		menuItem{ID: 7, Text: "打开收纳文件夹"},
 		menuItem{ID: 8, Text: "编辑分类规则…"},
 		menuItem{ID: 9, Text: "重新加载规则"},
+		menuItem{ID: 33, Text: "检查更新（当前 " + appVersion + "）"},
 		menuItem{},
 		menuItem{ID: 10, Text: "退出"},
 	)
 	switch trackMenu(mainHwnd, items) {
+	case 31:
+		showSearch()
+	case 32:
+		if dir := pickFolderDialog(mainHwnd, "选择要映射到叠放栏的文件夹（不会搬动里面的文件）"); dir != "" {
+			if addMappedDir(dir) {
+				notify("已映射文件夹", "「"+baseName(dir)+"」已作为独立叠放加入 Dock，原文件位置不变。")
+			}
+		}
+	case 33:
+		checkForUpdatesAsync()
 	case 30:
 		showSettings()
 	case 1:
@@ -480,4 +516,27 @@ func setAutostart(on bool) {
 	} else {
 		pRegDeleteValueW.Call(hk, uintptr(unsafe.Pointer(u16(runName))))
 	}
+}
+
+// checkForUpdatesAsync 仅在用户主动点击「检查更新」时用系统 winhttp.dll 发一次轻量 HEAD 请求（自动走系统/公司代理，待机 100% 零联网）。
+func checkForUpdatesAsync() {
+	go func() {
+		loc := httpHeadLocation("github.com", "/hehao0020/WinStacks/releases/latest", "WinStacks/"+appVersion)
+		idx := strings.LastIndex(loc, "/tag/")
+		if idx < 0 {
+			notify("检查更新失败", "暂时无法连接 GitHub，请检查网络后重试。")
+			return
+		}
+		latest := strings.TrimSpace(loc[idx+5:])
+		if latest == "" || strings.EqualFold(latest, appVersion) {
+			notify("已是最新版本", "当前 WinStacks "+appVersion+" 已是最新版本 ✓")
+			return
+		}
+		// 发现新版本：弹出系统确认框，点「是」直达 GitHub 下载页
+		msg := "发现新版本 " + latest + "（当前版本 " + appVersion + "）\n\n是否打开 GitHub 下载最新版 WinStacks.exe？"
+		r, _, _ := pMessageBoxW.Call(0, uintptr(unsafe.Pointer(u16(msg))), uintptr(unsafe.Pointer(u16("WinStacks 检查更新"))), 0x24) // MB_YESNO|MB_ICONQUESTION
+		if r == 6 {                                                                                                              // IDYES
+			shellOpen("https://github.com/hehao0020/WinStacks/releases/latest", "")
+		}
+	}()
 }

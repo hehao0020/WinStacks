@@ -35,30 +35,40 @@ func (c *Category) setEnabled(v bool) {
 	c.Enabled = boolPtr(v)
 }
 
+type SavedPos struct {
+	X int32 `json:"x"`
+	Y int32 `json:"y"`
+}
+
 type Config struct {
-	Help            string     `json:"_说明"`
-	AutoOrganize    bool       `json:"autoOrganize"`
-	ShowPanel       bool       `json:"showPanel"`
-	Theme           string     `json:"theme"`        // glass(毛玻璃) / clear(纯透明无框) / frosted(深色磨砂)
-	GlassOpacity    int        `json:"glassOpacity"` // 玻璃浓度 0~100（无级调节，0=最通透，100=最厚实）
-	GlassBlur       int        `json:"glassBlur"`    // 毛玻璃模糊度 0~100（无级调节，0=无虚化，100=深度柔焦模糊）
-	Layout          string     `json:"layout"`       // vertical(竖排) / horizontal(横排)
-	AutoHide        bool       `json:"autoHide"`     // 是否开启贴边自动收起
-	Hotkey          bool       `json:"hotkey"`       // 是否开启全局快捷键呼出 (Alt+`)
-	SortMode        string     `json:"sortMode"`     // time(按时间) / name(按名称)
-	Notify          bool       `json:"notify"`
-	DelaySeconds    int        `json:"delaySeconds"`
-	ArchiveFolder   string     `json:"archiveFolder"`
-	OrganizeApps    bool       `json:"organizeApps"`    // 是否收纳桌面应用快捷方式(.lnk/.url，含公用桌面)
-	OrganizeFolders bool       `json:"organizeFolders"` // 是否收纳桌面普通文件夹
-	OrganizeOther   bool       `json:"organizeOther"`   // 是否收纳未匹配的其余散落文件(含无后缀文件)
-	PanelPosSet     bool       `json:"panelPosSet"`
-	PanelX          int32      `json:"panelX"`
-	PanelY          int32      `json:"panelY"`
-	Initialized     bool       `json:"initialized"`
-	Categories      []Category `json:"categories"`
-	Pinned          []string   `json:"pinned"`
-	QuickLaunch     []string   `json:"quickLaunch,omitempty"` // 拖入/固定在叠放栏上的常用软件/文件快捷启动路径
+	Help            string              `json:"_说明"`
+	AutoOrganize    bool                `json:"autoOrganize"`
+	ShowPanel       bool                `json:"showPanel"`
+	Theme           string              `json:"theme"`        // glass(毛玻璃) / clear(纯透明无框) / frosted(深色磨砂)
+	GlassOpacity    int                 `json:"glassOpacity"` // 玻璃浓度 0~100（无级调节，0=最通透，100=最厚实）
+	GlassBlur       int                 `json:"glassBlur"`    // 毛玻璃模糊度 0~100（无级调节，0=无虚化，100=深度柔焦模糊）
+	Layout          string              `json:"layout"`       // vertical(竖排) / horizontal(横排)
+	LabelMode       string              `json:"labelMode"`    // hover(悬停显示) / always(始终显示) / never(不显示)
+	ViewMode        string              `json:"viewMode"`     // grid(图标视图) / list(列表视图)
+	AutoHide        bool                `json:"autoHide"`     // 是否开启贴边自动收起
+	Hotkey          bool                `json:"hotkey"`       // 是否开启全局快捷键呼出 (Alt+`)
+	SearchHotkey    *bool               `json:"searchHotkey,omitempty"`
+	SortMode        string              `json:"sortMode"` // time(按时间) / name(按名称)
+	Notify          bool                `json:"notify"`
+	DelaySeconds    int                 `json:"delaySeconds"`
+	ArchiveFolder   string              `json:"archiveFolder"`
+	OrganizeApps    bool                `json:"organizeApps"`    // 是否收纳桌面应用快捷方式(.lnk/.url，含公用桌面)
+	OrganizeFolders bool                `json:"organizeFolders"` // 是否收纳桌面普通文件夹
+	OrganizeOther   bool                `json:"organizeOther"`   // 是否收纳未匹配的其余散落文件(含无后缀文件)
+	PanelPosSet     bool                `json:"panelPosSet"`
+	PanelX          int32               `json:"panelX"`
+	PanelY          int32               `json:"panelY"`
+	DisplayPos      map[string]SavedPos `json:"displayPos,omitempty"` // 按显示器拓扑与分辨率自动记忆的 Dock 位置
+	Initialized     bool                `json:"initialized"`
+	Categories      []Category          `json:"categories"`
+	Pinned          []string            `json:"pinned"`
+	QuickLaunch     []string            `json:"quickLaunch,omitempty"` // 拖入/固定在叠放栏上的常用软件/文件快捷启动路径
+	MappedDirs      []string            `json:"mappedDirs,omitempty"`  // 映射到叠放栏的硬盘任意目录（不搬动原文件）
 }
 
 const configHelp = "推荐直接使用右键菜单里的「收纳设置…」可视化勾选。layout 可选 vertical(竖排) / horizontal(横排)；" +
@@ -92,8 +102,11 @@ func defaultConfig() *Config {
 		GlassOpacity:  22,
 		GlassBlur:     45,
 		Layout:        "vertical",
+		LabelMode:     "hover",
+		ViewMode:      "grid",
 		AutoHide:      false,
 		Hotkey:        true,
+		SearchHotkey:  boolPtr(true),
 		SortMode:      "time",
 		Notify:        true,
 		DelaySeconds:  5,
@@ -102,15 +115,25 @@ func defaultConfig() *Config {
 	}
 }
 
-// loadConfig 读取配置；文件损坏时返回 false 并使用默认值（不覆盖用户的文件）。
+// loadConfig 读取配置；若主配置意外损坏自动尝试从 .bak 备份恢复，绝不覆盖用户的损坏原件。
 func loadConfig() bool {
 	c := defaultConfig()
 	data, err := os.ReadFile(cfgPath)
 	if err == nil {
 		data = []byte(strings.TrimPrefix(string(data), "\uFEFF")) // 兼容记事本带 BOM 保存
 		if json.Unmarshal(data, c) != nil {
-			cfg = defaultConfig()
-			return false
+			// 主文件损坏时尝试从自动备份恢复
+			if bak, berr := os.ReadFile(cfgPath + ".bak"); berr == nil {
+				bak = []byte(strings.TrimPrefix(string(bak), "\uFEFF"))
+				c = defaultConfig()
+				if json.Unmarshal(bak, c) != nil {
+					cfg = defaultConfig()
+					return false
+				}
+			} else {
+				cfg = defaultConfig()
+				return false
+			}
 		}
 		// 兼容旧配置：将新增的内置分类（如安装包、代码）默认以未勾选状态补充进去
 		seen := map[string]bool{}
@@ -136,6 +159,15 @@ func loadConfig() bool {
 	if c.Layout != "vertical" && c.Layout != "horizontal" {
 		c.Layout = "vertical"
 	}
+	if c.LabelMode != "hover" && c.LabelMode != "always" && c.LabelMode != "never" {
+		c.LabelMode = "hover"
+	}
+	if c.ViewMode != "grid" && c.ViewMode != "list" {
+		c.ViewMode = "grid"
+	}
+	if c.SearchHotkey == nil {
+		c.SearchHotkey = boolPtr(true)
+	}
 	if c.GlassOpacity < 0 {
 		c.GlassOpacity = 0
 	} else if c.GlassOpacity > 100 {
@@ -156,6 +188,7 @@ func loadConfig() bool {
 	return true
 }
 
+// saveConfig 原子持久化配置：先刷盘写入 .tmp 再原子替换主文件，同时保留 .bak 容灾副本，防止异常断电丢配置。
 func saveConfig() {
 	cfg.Help = configHelp
 	data, err := json.MarshalIndent(cfg, "", "  ")
@@ -164,9 +197,56 @@ func saveConfig() {
 	}
 	os.MkdirAll(filepath.Dir(cfgPath), 0o755)
 	tmp := cfgPath + ".tmp"
-	if os.WriteFile(tmp, data, 0o644) == nil {
-		os.Rename(tmp, cfgPath)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return
 	}
+	_, werr := f.Write(data)
+	serr := f.Sync()
+	cerr := f.Close()
+	if werr != nil || serr != nil || cerr != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	if prev, perr := os.ReadFile(cfgPath); perr == nil && len(prev) > 0 {
+		_ = os.WriteFile(cfgPath+".bak", prev, 0o644)
+	}
+	if os.Rename(tmp, cfgPath) != nil {
+		_ = os.WriteFile(cfgPath, data, 0o644)
+		_ = os.Remove(tmp)
+	}
+}
+
+func isListView() bool { return cfg != nil && cfg.ViewMode == "list" }
+
+func searchHotkeyEnabled() bool {
+	return cfg == nil || cfg.SearchHotkey == nil || *cfg.SearchHotkey
+}
+
+func saveCurrentDisplayPos(x, y int32) {
+	if cfg == nil {
+		return
+	}
+	cfg.PanelX, cfg.PanelY, cfg.PanelPosSet = x, y, true
+	if cfg.DisplayPos == nil {
+		cfg.DisplayPos = map[string]SavedPos{}
+	}
+	cfg.DisplayPos[displayTopologyKey()] = SavedPos{X: x, Y: y}
+}
+
+func loadCurrentDisplayPos() (int32, int32, bool) {
+	if cfg == nil {
+		return 0, 0, false
+	}
+	if cfg.DisplayPos != nil {
+		if p, ok := cfg.DisplayPos[displayTopologyKey()]; ok {
+			return p.X, p.Y, true
+		}
+	}
+	if cfg.PanelPosSet {
+		return cfg.PanelX, cfg.PanelY, true
+	}
+	return 0, 0, false
 }
 
 func (c *Config) extMap() map[string]string {

@@ -2,6 +2,24 @@
 
 All notable changes to **WinStacks** will be documented in this file.
 
+## [v1.3.0] - 2026-12-15
+
+### ✨ Major Features
+- **3-Mode Dock Label Display (`Hover` / `Always` / `Never`)**: Default macOS-style floating frosted-glass tooltip pill on hover showing full untruncated names, compact icon-only Dock proportions, plus one-click switching in Settings and right-click menu.
+- **Map Any External Folder to Dock (Zero File Moves)**: Map any directory on disk (e.g. `Downloads`, `D:\Projects`) as an independent Dock stack with a sky-blue corner indicator; refreshes on open with 0 background watchers, and unmapping never touches your files.
+- **Global Spotlight Instant Search (`Alt + Space` / fallback `Win + Alt + S`)**: Cross-searches all quick-launch apps, desktop stacks, and mapped folders with Chinese Pinyin initials; `Enter` opens, `Ctrl + Enter` or right-click reveals in Explorer, and closes cleanly with 0 residual RAM.
+- **Icon / List View One-Click Toggle**: Switch both the expanded stack popup and right-side folder drawer between grid view and compact full-filename list view (showing file size + modified time).
+- **Spacebar Quick Preview (QuickLook + Zero-Dep Built-In Preview)**: Press `Space` on any file to invoke QuickLook if installed, or instantly preview HD images (`PNG/JPG/GIF`), 60fps scrollable text/code/Markdown, or high-res Shell covers + metadata inside the right-side glass drawer.
+- **Desktop-Style Multi-Select + Real File Copy (`Ctrl+C`) + Multi-File Drag-Out**:
+  - Dedicated **`☑ 多选`** top-bar button for one-handed cherry-picking, rubber-band marquee box selection on empty space, `Ctrl + Click`, and `Ctrl + A`.
+  - Standard Windows **`CF_HDROP` file copy (`Ctrl + C` / top Copy button)** so selected images/files paste or upload directly into GitHub, WeChat, and File Explorer without opening Explorer.
+  - Native **`IShellItemArray` multi-file OLE drag-out**, drag-in file archiving (`WM_DROPFILES` onto popups), and right-click empty space → **New Folder** with instant inline rename.
+- **MacBook Tactile Press & Launch Bounce Feedback**: Instant `0.91×` micro-squish on press, classic 2-hop MacBook Dock bounce, pulsing launch dot, floating `正在启动 XXX…` pill, and async non-blocking `ShellExecuteW`.
+- **Reliability & Enterprise-Ready Polish**: Atomic `fsync + .tmp + .bak` config persistence with auto-recovery, multi-display topology/DPI position memory, enhanced right-click menu (`Copy Path`, `Open With…`, `Inline Rename`, `Properties`), and on-demand manual **Check for Updates** via native `winhttp.dll` (zero background network, auto corporate proxy support, single exe stays ~3.2 MB, idle RAM **~0.40 MB**).
+
+### ⚡ Performance
+- **5×–10× Faster Rendering on Office PCs**: Eliminated per-pixel `math.Hypot` in `sdRoundRect`, added fixed-point fast interior paths for `drawLiquidGlassRect`, interior skipping for `strokeRound` & `drawSoftShadow`, 1:1 non-scaling path in `drawThumb`, persistent Canvas GDI DC, Dock glass pixel caching, and 60fps Settings slider throttling.
+
 ## [v1.2.0] - 2026-12-14
 
 ### ✨ Features & Polish

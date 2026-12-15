@@ -40,12 +40,14 @@ type StackItem struct {
 	SearchKey string // 小写名称 + 拼音首字母，用于免切输入法秒搜
 	ModTime   time.Time
 	Size      int64
+	IsDir     bool
 }
 
 type Stack struct {
-	Name  string
-	Dir   string
-	Items []StackItem
+	Name   string
+	Dir    string
+	Items  []StackItem
+	Mapped bool // true 表示用户映射的外部硬盘目录（不搬动原文件）
 }
 
 var (
@@ -536,7 +538,7 @@ func releaseDisabledStacks() int {
 
 func hasDisabledItems() bool {
 	for _, s := range visible {
-		if !cfg.isCategoryEnabled(s.Name) {
+		if !s.Mapped && !cfg.isCategoryEnabled(s.Name) {
 			return true
 		}
 	}
@@ -544,7 +546,22 @@ func hasDisabledItems() bool {
 }
 
 func recycle(path string) {
-	from := syscall.StringToUTF16(path)
+	recycleMany([]string{path})
+}
+
+func recycleMany(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	var from []uint16
+	for _, p := range paths {
+		if p != "" {
+			from = append(from, syscall.StringToUTF16(p)...)
+		}
+	}
+	if len(from) == 0 {
+		return
+	}
 	from = append(from, 0) // 双 0 结尾
 	op := SHFILEOPSTRUCTW{Hwnd: popupHwnd, WFunc: FO_DELETE, PFrom: &from[0], FFlags: FOF_ALLOWUNDO}
 	pSHFileOperationW.Call(uintptr(unsafe.Pointer(&op)))
@@ -586,6 +603,7 @@ func listItems(dir string) []StackItem {
 			SearchKey: strings.ToLower(dname) + " " + pinyinInitials(dname),
 			ModTime:   info.ModTime(),
 			Size:      info.Size(),
+			IsDir:     e.IsDir(),
 		})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ModTime.After(items[j].ModTime) })
@@ -594,18 +612,24 @@ func listItems(dir string) []StackItem {
 
 func refreshStacks() {
 	byName := map[string]*Stack{}
+	byMappedDir := map[string]*Stack{}
 	for _, s := range stacks {
-		byName[s.Name] = s
+		if s.Mapped {
+			byMappedDir[strings.ToLower(s.Dir)] = s
+		} else {
+			byName[s.Name] = s
+		}
 	}
 	valid := map[string]bool{}
 	names := cfg.allStackNames()
-	list := make([]*Stack, 0, len(names))
+	list := make([]*Stack, 0, len(names)+len(cfg.MappedDirs))
 	vis := []*Stack{}
 	for _, name := range names {
 		s := byName[name]
 		if s == nil {
 			s = &Stack{Name: name}
 		}
+		s.Mapped = false
 		s.Dir = filepath.Join(archiveDir(), name)
 		s.Items = listItems(s.Dir)
 		for i := range s.Items {
@@ -615,6 +639,36 @@ func refreshStacks() {
 		if len(s.Items) > 0 {
 			vis = append(vis, s)
 		}
+	}
+	// 追加用户映射的硬盘任意文件夹（不搬动原文件，空目录也保留在叠放栏方便随时打开）
+	for _, dir := range cfg.MappedDirs {
+		dir = filepath.Clean(strings.TrimSpace(dir))
+		if dir == "" || !isDirPath(dir) {
+			continue
+		}
+		key := strings.ToLower(dir)
+		s := byMappedDir[key]
+		if s == nil {
+			s = &Stack{}
+		}
+		s.Mapped = true
+		s.Dir = dir
+		bn := filepath.Base(dir)
+		if bn == "" || bn == "." || bn == `\` {
+			bn = dir
+		}
+		s.Name = bn
+		s.Items = listItems(dir)
+		for i := range s.Items {
+			valid[itemKeyBase(&s.Items[i])] = true
+		}
+		// 即使文件夹为空也缓存其自身图标
+		if info, err := os.Stat(dir); err == nil {
+			di := StackItem{Path: dir, Name: s.Name, ModTime: info.ModTime(), IsDir: true}
+			valid[itemKeyBase(&di)] = true
+		}
+		list = append(list, s)
+		vis = append(vis, s)
 	}
 	stacks, visible = list, vis
 
@@ -627,16 +681,149 @@ func refreshStacks() {
 		}
 		dname := displayNameFor(filepath.Base(p))
 		it := StackItem{
-			Path:    p,
-			Name:    dname,
-			ModTime: info.ModTime(),
-			Size:    info.Size(),
+			Path:      p,
+			Name:      dname,
+			SearchKey: strings.ToLower(dname) + " " + pinyinInitials(dname),
+			ModTime:   info.ModTime(),
+			Size:      info.Size(),
+			IsDir:     info.IsDir(),
 		}
 		valid[itemKeyBase(&it)] = true
 		qi = append(qi, it)
 	}
 	quickItems = qi
 	sweepThumbs(valid)
+}
+
+func isMappedDir(dir string) bool {
+	dir = filepath.Clean(strings.TrimSpace(dir))
+	for _, m := range cfg.MappedDirs {
+		if strings.EqualFold(filepath.Clean(m), dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func addMappedDir(dir string) bool {
+	dir = filepath.Clean(strings.TrimSpace(dir))
+	if dir == "" || !isDirPath(dir) || isMappedDir(dir) {
+		return false
+	}
+	cfg.MappedDirs = append(cfg.MappedDirs, dir)
+	saveConfig()
+	refreshAll()
+	return true
+}
+
+func removeMappedDir(dir string) {
+	dir = filepath.Clean(strings.TrimSpace(dir))
+	out := cfg.MappedDirs[:0:0]
+	for _, m := range cfg.MappedDirs {
+		if !strings.EqualFold(filepath.Clean(m), dir) {
+			out = append(out, m)
+		}
+	}
+	cfg.MappedDirs = out
+	saveConfig()
+	refreshAll()
+}
+
+// renamePath 安全重命名文件或文件夹，并自动同步更新快捷启动栏和映射目录中的引用路径。
+func renamePath(oldPath, newBase string) (string, error) {
+	newBase = strings.TrimSpace(newBase)
+	if newBase == "" || newBase == "." || newBase == ".." || strings.ContainsAny(newBase, `\/:*?"<>|`) {
+		return "", fmt.Errorf("文件名包含非法字符")
+	}
+	newPath := filepath.Join(filepath.Dir(oldPath), newBase)
+	if strings.EqualFold(oldPath, newPath) && oldPath == newPath {
+		return oldPath, nil
+	}
+	if !strings.EqualFold(oldPath, newPath) && exists(newPath) {
+		return "", fmt.Errorf("目标名称已存在")
+	}
+	if err := os.Rename(oldPath, newPath); err != nil {
+		return "", err
+	}
+	changed := false
+	for i, q := range cfg.QuickLaunch {
+		if strings.EqualFold(q, oldPath) {
+			cfg.QuickLaunch[i] = newPath
+			changed = true
+		}
+	}
+	for i, m := range cfg.MappedDirs {
+		if strings.EqualFold(m, oldPath) {
+			cfg.MappedDirs[i] = newPath
+			changed = true
+		}
+	}
+	if changed {
+		saveConfig()
+	}
+	return newPath, nil
+}
+
+// importDroppedFilesToDir 将拖入展开面板/右侧分栏的外部文件安全移入当前目录（防自己移进自己/覆盖同名）。
+func importDroppedFilesToDir(dir string, files []string) int {
+	if dir == "" || !isDirPath(dir) || len(files) == 0 {
+		return 0
+	}
+	cleanDir := filepath.Clean(dir)
+	cleanDirLower := strings.ToLower(cleanDir)
+	moved := 0
+	for _, src := range files {
+		src = filepath.Clean(strings.TrimSpace(src))
+		if src == "" || !exists(src) {
+			continue
+		}
+		srcLower := strings.ToLower(src)
+		// 跳过已在当前目录里的项、或把父目录拖进子目录（防套娃）
+		if strings.EqualFold(filepath.Dir(src), cleanDir) || srcLower == cleanDirLower ||
+			strings.HasPrefix(cleanDirLower, srcLower+`\`) {
+			continue
+		}
+		dst := uniquePath(cleanDir, filepath.Base(src))
+		if moveFileOrDir(src, dst) == nil {
+			moved++
+		}
+	}
+	return moved
+}
+
+// createNewFolderIn 在指定目录下创建不重名的新建文件夹并返回完整路径。
+func createNewFolderIn(dir string) (string, error) {
+	if dir == "" || !isDirPath(dir) {
+		return "", fmt.Errorf("目标目录不存在")
+	}
+	dst := uniquePath(dir, "新建文件夹")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+func formatFileSize(sz int64) string {
+	switch {
+	case sz < 1024:
+		return fmt.Sprintf("%d B", sz)
+	case sz < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(sz)/1024.0)
+	case sz < 1024*1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(sz)/(1024.0*1024.0))
+	default:
+		return fmt.Sprintf("%.2f GB", float64(sz)/(1024.0*1024.0*1024.0))
+	}
+}
+
+func formatModTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	if t.Year() == time.Now().Year() {
+		return t.Format("01-02 15:04")
+	}
+	return t.Format("2006-01-02")
 }
 
 func addQuickLaunch(paths ...string) int {
