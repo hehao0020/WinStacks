@@ -63,6 +63,8 @@ var (
 	popupRenCancelRect RECT
 	popupRenamePath    string
 	popupRenameText    string
+	popupLastClickIdx  = -1
+	popupLastClickTime time.Time
 	lastPopupClose     time.Time
 	lastPopupClosed    *Stack
 )
@@ -404,6 +406,7 @@ func showPopup(st *Stack) {
 	popupQuery = ""
 	popupScroll, popupTarget = 0, 0
 	popupHover, popupSelected, popupDown = -1, -1, -1
+	popupLastClickIdx = -1
 	rebuildPopupItems()
 
 	// 在弹窗显示前先抓一帧纯净的背后画面（0 闪烁，~1ms；popupTransitioning 防止 SW_HIDE 重入 hidePopup 清空数据）
@@ -995,8 +998,24 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 						popupMulti[k] = true
 					}
 					popupSelected = d
+					popupLastClickIdx = -1
 					renderPopup()
+				} else if isDoubleClickOpen() {
+					// 双击打开模式：第一次单击选中（方便按空格预览/Ctrl+C复制/拖出），450ms 内双击同一项即打开
+					now := time.Now()
+					if popupLastClickIdx == d && now.Sub(popupLastClickTime) <= 450*time.Millisecond {
+						popupLastClickIdx = -1
+						popupMulti = nil
+						openPopupItem(popupItems[d].Path)
+					} else {
+						popupLastClickIdx = d
+						popupLastClickTime = now
+						popupMulti = nil
+						popupSelected = d
+						renderPopup()
+					}
 				} else {
+					popupLastClickIdx = -1
 					popupMulti = nil
 					openPopupItem(popupItems[d].Path)
 				}

@@ -63,8 +63,8 @@ func settingsSize() (int32, int32) {
 	w := sc(512)
 	nTypes := len(cfg.Categories) + 1
 	rows := (nTypes + 1) / 2
-	// 顶栏(50) + 应用文件夹(92) + 文件类型(22+rows*44+6) + 排布外观名称双滑块延迟开关(22+36+36+36+34+34+36+52+58+8) + 底栏(54)
-	h := sc(50) + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(352) + sc(54)
+	// 顶栏(50) + 应用文件夹(92) + 文件类型(22+rows*44+6) + 排布外观名称打开双滑块延迟开关(22+36*4+34*2+36+52+58+8) + 底栏(54)
+	h := sc(50) + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(388) + sc(54)
 	return w, h
 }
 
@@ -290,6 +290,13 @@ func handleSettingsClick(id string) {
 	case strings.HasPrefix(id, "label:"):
 		setLabelMode(strings.TrimPrefix(id, "label:"))
 		renderSettings()
+	case strings.HasPrefix(id, "click:"):
+		m := strings.TrimPrefix(id, "click:")
+		if m == "single" || m == "double" {
+			cfg.ClickMode = m
+			saveConfig()
+			renderSettings()
+		}
 	case strings.HasPrefix(id, "delay:"):
 		switch strings.TrimPrefix(id, "delay:") {
 		case "2":
@@ -476,6 +483,12 @@ func renderSettings() {
 		x0 := segX + int32(i)*(segW+segGap)
 		drawPill(cv, addZone, lb.id, x0, y, segW, sc(28), lb.label, "label:"+curLM == lb.id)
 	}
+	y += sc(36)
+
+	// 文件/文件夹打开方式
+	cv.drawText("打开", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	drawPill(cv, addZone, "click:single", segX, y, layW, sc(28), "单击直接打开", !isDoubleClickOpen())
+	drawPill(cv, addZone, "click:double", segX+layW+segGap, y, layW, sc(28), "双击打开（单击选中）", isDoubleClickOpen())
 	y += sc(36)
 
 	// 滑块 1：毛玻璃模糊度 (0% ~ 100%)

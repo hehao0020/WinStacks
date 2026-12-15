@@ -50,6 +50,7 @@ type Config struct {
 	Layout          string              `json:"layout"`       // vertical(竖排) / horizontal(横排)
 	LabelMode       string              `json:"labelMode"`    // hover(悬停显示) / always(始终显示) / never(不显示)
 	ViewMode        string              `json:"viewMode"`     // grid(图标视图) / list(列表视图)
+	ClickMode       string              `json:"clickMode"`    // single(单击直接打开) / double(单击选中、双击打开)
 	AutoHide        bool                `json:"autoHide"`     // 是否开启贴边自动收起
 	Hotkey          bool                `json:"hotkey"`       // 是否开启全局快捷键呼出 (Alt+`)
 	SearchHotkey    *bool               `json:"searchHotkey,omitempty"`
@@ -104,6 +105,7 @@ func defaultConfig() *Config {
 		Layout:        "vertical",
 		LabelMode:     "hover",
 		ViewMode:      "grid",
+		ClickMode:     "single",
 		AutoHide:      false,
 		Hotkey:        true,
 		SearchHotkey:  boolPtr(true),
@@ -165,6 +167,9 @@ func loadConfig() bool {
 	if c.ViewMode != "grid" && c.ViewMode != "list" {
 		c.ViewMode = "grid"
 	}
+	if c.ClickMode != "single" && c.ClickMode != "double" {
+		c.ClickMode = "single"
+	}
 	if c.SearchHotkey == nil {
 		c.SearchHotkey = boolPtr(true)
 	}
@@ -218,6 +223,8 @@ func saveConfig() {
 }
 
 func isListView() bool { return cfg != nil && cfg.ViewMode == "list" }
+
+func isDoubleClickOpen() bool { return cfg != nil && cfg.ClickMode == "double" }
 
 func searchHotkeyEnabled() bool {
 	return cfg == nil || cfg.SearchHotkey == nil || *cfg.SearchHotkey

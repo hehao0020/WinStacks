@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unsafe"
 )
 
@@ -67,6 +68,8 @@ var (
 	sidePrevLocRect   RECT
 	sideRenamePath    string
 	sideRenameText    string
+	sideLastClickIdx  = -1
+	sideLastClickTime time.Time
 )
 
 func createSide() {
@@ -334,6 +337,7 @@ func openSideFolder(dir string) {
 	sideQuery = ""
 	sideScroll, sideTarget = 0, 0
 	sideHover, sideSelected, sideDown = -1, -1, -1
+	sideLastClickIdx = -1
 	stopSideAnim()
 	rebuildSideItems()
 
@@ -424,6 +428,7 @@ func enterSideSubFolder(dir string) {
 	sideQuery = ""
 	sideScroll, sideTarget = 0, 0
 	sideHover, sideSelected, sideDown = -1, -1, -1
+	sideLastClickIdx = -1
 	stopSideAnim()
 	resetSideCaret()
 	rebuildSideItems()
@@ -457,6 +462,7 @@ func goBackSideFolder() {
 	sideBoxBase = nil
 	sideScroll, sideTarget = 0, 0
 	sideHover, sideSelected, sideDown = -1, -1, -1
+	sideLastClickIdx = -1
 	stopSideAnim()
 	resetSideCaret()
 	rebuildSideItems()
@@ -1035,8 +1041,23 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 						sideMulti[k] = true
 					}
 					sideSelected = d
+					sideLastClickIdx = -1
 					renderSide()
+				} else if isDoubleClickOpen() {
+					now := time.Now()
+					if sideLastClickIdx == d && now.Sub(sideLastClickTime) <= 450*time.Millisecond {
+						sideLastClickIdx = -1
+						sideMulti = nil
+						openSideItem(sideItems[d].Path)
+					} else {
+						sideLastClickIdx = d
+						sideLastClickTime = now
+						sideMulti = nil
+						sideSelected = d
+						renderSide()
+					}
 				} else {
+					sideLastClickIdx = -1
 					sideMulti = nil
 					openSideItem(sideItems[d].Path)
 				}
