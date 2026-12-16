@@ -379,3 +379,80 @@ func TestMappedDirsAtomicConfigRenameAndPreview(t *testing.T) {
 		t.Fatalf("拖入文件未正确移入目标子文件夹")
 	}
 }
+
+func TestRenameEditorAndAutoHideKeepAlive(t *testing.T) {
+	// 1. 文件后缀分离与自动保护
+	s, e := splitRenameStemExt("微信.lnk", false)
+	if s != "微信" || e != ".lnk" {
+		t.Fatalf("splitRenameStemExt(微信.lnk) = (%q, %q)", s, e)
+	}
+	if got := combineRenameResult("企业微信", ".lnk"); got != "企业微信.lnk" {
+		t.Fatalf("combineRenameResult 自动补尾缀失败: %q", got)
+	}
+	if got := combineRenameResult("企业微信.lnk", ".lnk"); got != "企业微信.lnk" {
+		t.Fatalf("combineRenameResult 去重尾缀失败: %q", got)
+	}
+	// 文件夹不拆分尾缀
+	fs, fe := splitRenameStemExt("项目.2026", true)
+	if fs != "项目.2026" || fe != "" {
+		t.Fatalf("文件夹不应拆分尾缀: (%q, %q)", fs, fe)
+	}
+	// 隐藏文件 .gitignore 保留完整编辑
+	hs, he := splitRenameStemExt(".gitignore", false)
+	if hs != ".gitignore" || he != "" {
+		t.Fatalf("隐藏文件拆分异常: (%q, %q)", hs, he)
+	}
+
+	// 2. 光标左右移动、Home/End、中间插入与 Delete/Backspace（含中文多字节）
+	tmp := t.TempDir()
+	lnk := filepath.Join(tmp, "微信.lnk")
+	os.WriteFile(lnk, []byte("x"), 0o644)
+	var ed renameEditor
+	ed.open(lnk)
+	if !ed.active() || ed.text != "微信" || ed.ext != ".lnk" || !ed.selAll || ed.cursor != 2 {
+		t.Fatalf("renameEditor.open 初始态异常: %+v", ed)
+	}
+	// 向右取消全选光标停末尾，向左移 1 格到「微|信」中间插入「小」→「微小信」
+	ed.moveRight()
+	ed.moveLeft()
+	ed.insert("小")
+	if ed.text != "微小信" || ed.cursor != 2 {
+		t.Fatalf("中间插入异常: text=%q cursor=%d", ed.text, ed.cursor)
+	}
+	// Home + Delete 删除「微」→「小信」，再 End + Backspace 删除「信」→「小」
+	ed.moveHome()
+	ed.del()
+	if ed.text != "小信" || ed.cursor != 0 {
+		t.Fatalf("Home+Delete 异常: text=%q cursor=%d", ed.text, ed.cursor)
+	}
+	ed.moveEnd()
+	ed.backspace()
+	if ed.resultName() != "小.lnk" {
+		t.Fatalf("最终文件名异常: %q", ed.resultName())
+	}
+	// Ctrl+A 后直接输入应整段替换且尾缀仍在
+	ed.selectAll()
+	ed.insert("工作微信")
+	if ed.resultName() != "工作微信.lnk" {
+		t.Fatalf("全选替换失败: %q", ed.resultName())
+	}
+
+	// 3. 自动隐藏宽裕保活热区：应覆盖 Dock 下方到任务栏边缘的全部空隙与上方跃出区
+	wa := RECT{0, 0, 1920, 1040}
+	glass := RECT{600, 820, 1320, 890} // 模拟离底边有一定距离的横排 Dock
+	keep := panelKeepAliveRect(glass, wa, true)
+	if !inRect(keep, 960, 1020) {
+		t.Fatalf("保活热区应覆盖 Dock 与任务栏之间的底部区域: keep=%+v", keep)
+	}
+	if !inRect(keep, 960, 760) {
+		t.Fatalf("保活热区应覆盖 Dock 上方放大图标与气泡区域: keep=%+v", keep)
+	}
+	if inRect(keep, 960, 500) {
+		t.Fatalf("鼠标移到屏幕中部时应离开保活热区: keep=%+v", keep)
+	}
+
+	// 4. 负数坐标 itoa 校验（多屏左侧副屏虚拟桌面坐标）
+	if itoa(-1920) != "-1920" || itoa(0) != "0" || itoa(144) != "144" {
+		t.Fatalf("itoa 格式化异常: %q %q %q", itoa(-1920), itoa(0), itoa(144))
+	}
+}

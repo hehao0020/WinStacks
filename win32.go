@@ -3,9 +3,13 @@ package main
 // 纯 Go 调用 Win32 API（无 cgo、无第三方依赖），仅保留实际使用的精简封装。
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -239,11 +243,14 @@ const (
 	VK_CONTROL       = 0x11
 	VK_ESCAPE        = 0x1B
 	VK_SPACE         = 0x20
+	VK_END           = 0x23
+	VK_HOME          = 0x24
 	VK_LEFT          = 0x25
 	VK_UP            = 0x26
 	VK_RIGHT         = 0x27
 	VK_DOWN          = 0x28
 	VK_DELETE        = 0x2E
+	VK_F2            = 0x71
 	VK_OEM_3         = 0xC0 // ` / ~ 键
 	CF_UNICODETEXT   = 13
 	CF_HDROP         = 15
@@ -541,6 +548,7 @@ func messageBox(text string) {
 // shellOpen 异步启动外部软件或打开文件，彻底避免办公电脑杀软扫描/Office 启动阻塞 UI 主线程造成卡顿。
 func shellOpen(file, params string) {
 	go func(f, p string) {
+		defer recoverCrash("shellOpen")
 		var pp uintptr
 		if p != "" {
 			pp = uintptr(unsafe.Pointer(u16(p)))
@@ -764,6 +772,55 @@ func shellRunAsWait(file, params string) bool {
 	return true
 }
 
+// safeCall 安全调用可能在不同 Windows 版本缺失的可选 DLL 导出函数，杜绝老系统/精简系统直接 panic 闪退。
+func safeCall(p *syscall.LazyProc, args ...uintptr) (uintptr, bool) {
+	if p == nil || p.Find() != nil {
+		return 0, false
+	}
+	r, _, _ := p.Call(args...)
+	return r, true
+}
+
+// recoverCrash 兜底捕获 WndProc 或后台协程的意外异常，写入诊断日志而非让程序静默闪退。
+func recoverCrash(where string) {
+	if r := recover(); r != nil {
+		logCrash(where, r, debug.Stack())
+	}
+}
+
+func logCrash(where string, val any, stack []byte) {
+	dir := dataDir
+	if dir == "" {
+		if base, err := os.UserConfigDir(); err == nil {
+			dir = filepath.Join(base, "WinStacks")
+		}
+	}
+	if dir == "" {
+		return
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	p := filepath.Join(dir, "crash.log")
+	// 防止诊断日志无限膨胀（超过 128KB 时重置）
+	if info, err := os.Stat(p); err == nil && info.Size() > 128*1024 {
+		_ = os.Remove(p)
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "[%s] %s (%s) panic: %v\n%s\n", time.Now().Format("2006-01-02 15:04:05"), appVersion, where, val, stack)
+}
+
+// moveLayeredWindow 仅通过 DWM 原子更新 WS_EX_LAYERED 窗口屏幕坐标，不重排 Z-order、不触发重绘，拖动彻底零闪烁。
+func moveLayeredWindow(hwnd uintptr, x, y int32) {
+	if hwnd == 0 {
+		return
+	}
+	pt := POINT{x, y}
+	pUpdateLayeredWindow.Call(hwnd, 0, uintptr(unsafe.Pointer(&pt)), 0, 0, 0, 0, 0, 0)
+}
+
 // applyBackdrop 为 WS_EX_LAYERED 窗口配置 Win11 原生毛玻璃或纯透明背景。
 // tint 格式为 0xAABBGGRR（注意 BBGGRR 顺序）。
 func applyBackdrop(hwnd uintptr, accent uint32, tint uint32, rounded bool) {
@@ -771,13 +828,13 @@ func applyBackdrop(hwnd uintptr, accent uint32, tint uint32, rounded bool) {
 		return
 	}
 	noBorder := uint32(0xFFFFFFFE) // DWMWA_COLOR_NONE
-	pDwmSetWindowAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&noBorder)), 4)
+	safeCall(pDwmSetWindowAttribute, hwnd, 34, uintptr(unsafe.Pointer(&noBorder)), 4)
 
 	pref := uint32(1) // DWMWCP_DONOTROUND
 	if rounded {
 		pref = 2 // DWMWCP_ROUND（Win11 原生圆角 + 柔阴影）
 	}
-	pDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&pref)), 4)
+	safeCall(pDwmSetWindowAttribute, hwnd, 33, uintptr(unsafe.Pointer(&pref)), 4)
 
 	pol := ACCENT_POLICY{
 		AccentState:   accent,
@@ -789,7 +846,7 @@ func applyBackdrop(hwnd uintptr, accent uint32, tint uint32, rounded bool) {
 		Data:   uintptr(unsafe.Pointer(&pol)),
 		Size:   uint32(unsafe.Sizeof(pol)),
 	}
-	pSetWindowCompositionAttribute.Call(hwnd, uintptr(unsafe.Pointer(&data)))
+	safeCall(pSetWindowCompositionAttribute, hwnd, uintptr(unsafe.Pointer(&data)))
 }
 
 func registerClass(name string, style uint32, proc interface{}) *uint16 {

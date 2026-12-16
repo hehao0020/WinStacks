@@ -326,6 +326,7 @@ func stepSearchAnim() bool {
 }
 
 func searchProc(hwnd, msg, wp, lp uintptr) uintptr {
+	defer recoverCrash("searchProc")
 	switch uint32(msg) {
 	case WM_PAINT:
 		var ps PAINTSTRUCT

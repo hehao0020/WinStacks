@@ -93,19 +93,26 @@ type BackdropSample struct {
 
 // captureBackdrop 抓取屏幕指定区域并 1/4 降采样，耗时 ~1ms；调用前确保本窗口不可见以免抓到自己。
 func captureBackdrop(x, y, w, h int32) *BackdropSample {
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
 		return nil
 	}
 	sw := max(w/4, 4)
 	sh := max(h/4, 4)
 	hbmp, bits := newDIB(sw, sh)
-	if hbmp == 0 {
+	if hbmp == 0 || len(bits) == 0 {
 		return nil
 	}
 	defer pDeleteObject.Call(hbmp)
 
 	sdc, _, _ := pGetDC.Call(0)
+	if sdc == 0 {
+		return nil
+	}
 	mdc, _, _ := pCreateCompatibleDC.Call(sdc)
+	if mdc == 0 {
+		pReleaseDC.Call(0, sdc)
+		return nil
+	}
 	old, _, _ := pSelectObject.Call(mdc, hbmp)
 	pSetStretchBltMode.Call(mdc, 3) // COLORONCOLOR 快速干净降采样
 	pStretchBlt.Call(mdc, 0, 0, uintptr(sw), uintptr(sh), sdc, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x00CC0020)
@@ -127,7 +134,7 @@ func captureBackdrop(x, y, w, h int32) *BackdropSample {
 
 // blurBackdrop 对降采样图跑 3-Pass 滑动窗口 Box Blur（数学上等价高斯模糊，耗时 <0.5ms，结果缓存在 sample 上）。
 func blurBackdrop(s *BackdropSample, blurPct int) []uint32 {
-	if s == nil || len(s.raw) == 0 {
+	if s == nil || s.w <= 0 || s.h <= 0 || len(s.raw) < int(s.w*s.h) {
 		return nil
 	}
 	if s.blurred != nil && s.blurredPct == blurPct {
@@ -1106,38 +1113,51 @@ func (c *Canvas) drawThumb(t *Thumb, x, y, box int32, roundRad float64) {
 // ---------- 真 Alpha 抗锯齿文字（带柔和微阴影，适配任意深浅壁纸） ----------
 
 var (
-	textDC   uintptr
-	textBmp  uintptr
-	textBits []uint32
-	textW    int32
-	textH    int32
+	textDC     uintptr
+	textOldBmp uintptr
+	textBmp    uintptr
+	textBits   []uint32
+	textW      int32
+	textH      int32
 )
 
 func ensureTextSurf(w, h int32) bool {
-	if textDC != 0 && textW >= w && textH >= h {
+	if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
+		return false
+	}
+	if textDC != 0 && textBmp != 0 && len(textBits) >= int(textW*textH) && textW >= w && textH >= h {
 		return true
-	}
-	if textBmp != 0 {
-		pDeleteObject.Call(textBmp)
-		textBmp = 0
-	}
-	if textDC == 0 {
-		hdc, _, _ := pGetDC.Call(0)
-		textDC, _, _ = pCreateCompatibleDC.Call(hdc)
-		pReleaseDC.Call(0, hdc)
 	}
 	nw := max(w, textW)
 	nh := max(h, textH)
+	releaseTextSurf()
+	if textDC == 0 {
+		hdc, _, _ := pGetDC.Call(0)
+		if hdc == 0 {
+			return false
+		}
+		textDC, _, _ = pCreateCompatibleDC.Call(hdc)
+		pReleaseDC.Call(0, hdc)
+		if textDC == 0 {
+			return false
+		}
+	}
 	hbmp, bits := newDIB(nw, nh)
-	if hbmp == 0 {
+	if hbmp == 0 || len(bits) == 0 {
 		return false
 	}
-	pSelectObject.Call(textDC, hbmp)
+	old, _, _ := pSelectObject.Call(textDC, hbmp)
+	if textOldBmp == 0 {
+		textOldBmp = old
+	}
 	textBmp, textBits, textW, textH = hbmp, bits, nw, nh
 	return true
 }
 
 func releaseTextSurf() {
+	if textDC != 0 && textOldBmp != 0 && textBmp != 0 {
+		pSelectObject.Call(textDC, textOldBmp)
+	}
 	if textBmp != 0 {
 		pDeleteObject.Call(textBmp)
 		textBmp, textBits, textW, textH = 0, nil, 0, 0
@@ -1234,6 +1254,9 @@ func textWidth(s string, font uintptr) int32 {
 
 // newDIB 创建 32 位自上而下的 DIB，返回位图句柄与像素切片。
 func newDIB(w, h int32) (uintptr, []uint32) {
+	if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
+		return 0, nil
+	}
 	bi := BITMAPINFO{}
 	bi.Header.BiSize = uint32(unsafe.Sizeof(bi.Header))
 	bi.Header.BiWidth = w
@@ -1242,6 +1265,9 @@ func newDIB(w, h int32) (uintptr, []uint32) {
 	bi.Header.BiBitCount = 32
 	var bits uintptr
 	hdc, _, _ := pGetDC.Call(0)
+	if hdc == 0 {
+		return 0, nil
+	}
 	hbmp, _, _ := pCreateDIBSection.Call(hdc, uintptr(unsafe.Pointer(&bi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
 	pReleaseDC.Call(0, hdc)
 	if hbmp == 0 || bits == 0 {

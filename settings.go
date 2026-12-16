@@ -145,6 +145,7 @@ func updateSliderValue(kind string, x int32, force bool) {
 }
 
 func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
+	defer recoverCrash("settingsProc")
 	switch uint32(msg) {
 	case WM_PAINT:
 		var ps PAINTSTRUCT

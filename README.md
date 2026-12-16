@@ -1,124 +1,131 @@
 <div align="center">
 
-<img src="docs/images/logo.svg" width="96" height="96" alt="WinStacks Logo"/>
+<img src="docs/images/logo.svg" width="92" height="92" alt="WinStacks Logo"/>
 
 # WinStacks · 桌面叠放
 
-**极轻、无广告、苹果 Liquid Glass 液态玻璃质感的 Windows 桌面自动叠放与快捷启动 Dock**
+**把 macOS 的「叠放 + 波浪 Dock + 聚焦搜索」搬进 Windows，后台常驻不到 0.5 MB**
 
-纯 Go + 原生 Win32 API 编写 · **零第三方依赖** · 单文件 ~3.2 MB · **后台常驻内存 < 1 MB** · 待机 0% CPU
+纯 Go + 原生 Win32 API 从零手写 · **零第三方依赖** · 单文件绿色版 `~3.2 MB` · **待机 0% CPU** · 零广告、零静默联网
 
 <p>
-  <a href="https://github.com/hehao0020/WinStacks/releases"><img src="https://img.shields.io/github/v/release/hehao0020/WinStacks?style=flat-square&color=2563EB&label=Release" alt="Release"/></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square" alt="Platform"/>
-  <img src="https://img.shields.io/badge/Go-1.22%2B%20Zero%20Deps-00ADD8?style=flat-square" alt="Go"/>
-  <img src="https://img.shields.io/badge/Idle%20RAM-~0.5%20MB-10B981?style=flat-square" alt="Idle RAM"/>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="License"/></a>
+  <a href="https://github.com/hehao0020/WinStacks/releases/latest"><img src="https://img.shields.io/github/v/release/hehao0020/WinStacks?style=for-the-badge&color=2563EB&label=最新版本" alt="Latest Release"/></a>
+  <img src="https://img.shields.io/badge/系统-Windows%2010%20%2F%2011-0078D6?style=for-the-badge" alt="Platform"/>
+  <img src="https://img.shields.io/badge/常驻内存-0.38%20MB-10B981?style=for-the-badge" alt="Idle RAM"/>
+  <img src="https://img.shields.io/badge/Go%201.22%2B-Zero%20Deps-00ADD8?style=for-the-badge" alt="Go Zero Deps"/>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge" alt="MIT License"/></a>
 </p>
 
-**简体中文** | [English](README_EN.md) | [📖 保姆级完整使用教程](docs/GUIDE.md)
+<p>
+  <b><a href="https://github.com/hehao0020/WinStacks/releases/latest/download/WinStacks.exe">⬇️ 立即下载最新版 WinStacks.exe</a></b>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <b>简体中文</b>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="README_EN.md">English</a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="docs/GUIDE.md">📖 保姆级使用教程</a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="mailto:hehao2024@163.com">✉️ 联系作者</a>
+</p>
 
 </div>
 
 ---
 
-## ✨ 效果预览
+## ✨ 实机界面预览（v1.3.1 最新版）
 
 <div align="center">
-  <img src="docs/images/dock-preview.png" width="760" alt="Liquid Glass 横排 Dock 预览"/>
+  <img src="docs/images/dock-preview.png" width="840" alt="WinStacks MacBook 波浪放大 Liquid Glass Dock"/>
   <br/>
-  <sub>苹果 Liquid Glass 清透大圆角横排 Dock（同时支持竖排侧边栏、纯透明无框、深色玻璃及 0%~100% 无级浓度调节）</sub>
+  <sub><b>苹果 Liquid Glass 液态毛玻璃 Dock</b>：C² 连续余弦波浪放大（1.54× 跃出顶边）· 悬停名称气泡 · 外部目录映射蓝点 · 快捷启动区长按自由调序</sub>
 </div>
 
 <br/>
 
 <div align="center">
-  <img src="docs/images/popup-preview.png" width="720" alt="展开面板与拼音首字母秒搜预览"/>
+  <img src="docs/images/popup-preview.png" width="880" alt="WinStacks 左右双栏分屏展开与多选复制"/>
   <br/>
-  <sub>点击任意叠放 0ms 瞬开：60fps 平滑惯性滚动、直接打字筛选（支持中文拼音首字母）、一键按时间/名称排序、拖拽文件到微信/浏览器</sub>
+  <sub><b>左右双栏分屏展开 & 框选多选复制</b>：左侧点文件夹右侧秒展内容 · 一键切换 ☰ 列表/⊞ 图标 · ☑ 单手多选 / 框选 · Ctrl+C 直接粘贴上传到微信/GitHub</sub>
 </div>
 
 <br/>
 
-<div align="center">
-  <img src="docs/images/settings-preview.png" width="520" alt="收纳设置窗口预览"/>
-  <br/>
-  <sub>全可视化「收纳设置」：自由开关应用/文件夹/10+ 文件类型、无级透明度滑块、自动贴边收起与全局快捷键呼出</sub>
-</div>
+<table>
+  <tr>
+    <td align="center" width="54%">
+      <img src="docs/images/search-preview.png" width="100%" alt="Alt + Space 全局秒搜弹窗"/>
+      <br/>
+      <sub><b><code>Alt + Space</code> 全局秒搜</b>：跨全部叠放、映射目录与快捷软件，免切输入法拼音首字母直达</sub>
+    </td>
+    <td align="center" width="46%">
+      <img src="docs/images/settings-preview.png" width="90%" alt="全可视化液态毛玻璃收纳设置"/>
+      <br/>
+      <sub><b>全可视化收纳设置</b>：模糊/浓度双滑块 · 名称三态 · 单/双击打开 · 自动贴边收起</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## 🚀 为什么选择 WinStacks？
+## ⚡ 极轻体验：和传统桌面整理软件的对比
 
-市面上的桌面整理工具要么基于 Electron / 浏览器内核动辄占用 **150~400 MB 内存**，要么捆绑弹窗与推广。**WinStacks** 从零使用原生 Go 与 Win32 API 打造，把“轻量、克制、好看、安全可逆”做到极致：
+市面上的桌面整理工具大多基于 Electron 或重型桌面框架，动辄吃掉 **150~400 MB 内存**，还常伴随弹窗广告、云端登录与卡顿。**WinStacks** 从底层 Win32 API 出发，把 **「极致轻盈、果味美学、丝滑交互、100% 安全可逆」** 做到极致：
 
-| 对比维度 | 传统商业/Electron 桌面整理软件 | **WinStacks（桌面叠放）** |
+| 对比维度 | 传统桌面整理软件 | **WinStacks（桌面叠放）** |
 | :--- | :--- | :--- |
-| **后台常驻内存** | 150 MB ~ 400 MB+ | **~0.5 MB ~ 2 MB**（任务管理器实测） |
-| **空闲 CPU 占用** | 持续轮询 / 后台常驻多进程 | **0% CPU**（系统底层文件事件唤醒） |
-| **安装体积** | 80 MB ~ 300 MB | **单个绿色 `.exe`（~3.2 MB），免安装** |
-| **广告 / 联网 / 弹窗** | 常见推广弹窗与静默更新 | **100% 离线纯净，零联网、零广告** |
-| **文件安全性** | 虚拟映射或私有数据库，退出易乱 | **真实分类文件夹 + 历史撤销 + 一键解散还原** |
-| **视觉风格** | 灰黑方框或沉重毛玻璃 | **苹果 Liquid Glass 大圆角清透立体玻璃，0~100% 无级调透** |
+| **后台常驻内存** | `150 MB ~ 400 MB+` | **`~0.38 MB`**（任务管理器专用工作集实测） |
+| **空闲 CPU 占用** | 持续轮询 / 多进程驻留 | **`0% CPU`**（底层文件系统事件按需唤醒） |
+| **程序体积与安装** | `80 MB ~ 300 MB` 安装包 | **单个绿色 `.exe`（`~3.2 MB`），双击即用免安装** |
+| **纯净度与隐私** | 常见推广弹窗、强制登录、后台上报 | **100% 本地离线纯净，无广告、无账号、待机零联网** |
+| **文件安全与可逆** | 虚拟桌面/私有数据库，卸载易乱 | **真实分类文件夹 + 撤销上次整理 + 一键解散还原** |
+| **低配办公电脑流畅度** | 模糊特效吃满核显，拖动卡顿闪烁 | **定点加速渲染 + DWM 原子拖动零闪烁，老电脑也丝滑** |
 
 ---
 
-## 🎯 核心功能一览
+## 🎯 核心特性一览
 
-- **🗂️ 灵活自主的自动收纳**：
-  - 支持自由勾选：**文档 / 表格 / 演示 / 图片 / 视频 / 音频 / 压缩包 / 安装包 / 代码 / 其他与无后缀文件**；
-  - 可选开启 **应用与快捷方式**（同时收纳当前用户桌面 + 公用桌面 `Public\Desktop` 的全部 `.lnk` / `.url` 软件图标，并自动隐藏 `.lnk` 后缀）；
-  - 可选开启 **桌面文件夹**（严格保护收纳目录本身绝不套娃，刚新建的文件/文件夹自动保留 2 分钟改名保护期）；
-  - 自动跳过正在被 Office 编辑、正在下载的 `.crdownload` / `.part` / `.tmp` 临时文件以及隐藏/系统文件。
-- **🧊 苹果 Liquid Glass 可调毛玻璃美学**：
-  - 彻底告别发灰发脏的系统模糊，自研 3-Pass 真高斯柔焦模糊 + 鲜活色彩增益 + 大圆角清透立体折射高光，支持 **`模糊 0% ~ 100%`** 与 **`浓度 0% ~ 100%`** 双滑块无级调节，亮白背景自动护眼提对比，字迹清晰锐利；
-  - 支持 **液态毛玻璃 / 纯透明无框 / 深色磨砂** 三种外观，**竖排（侧边栏） / 横排（Dock 样式）** 自由切换。
-- **📂 双栏分屏展开 + 图标/列表切换 + 框选多选与一键复制**：
-  - 在展开面板点选任意文件夹，**左侧列表保持不动并高亮**，右侧紧挨弹出同款液态毛玻璃分栏实时展板；支持顶栏一键切换 **`☰ 列表` / `⊞ 图标`**（完整长文件名 + 大小 + 修改时间）；
-  - 支持空白处**拉框多选**、顶栏 **`☑ 多选`** 单手挑着选、`Ctrl+A` 全选；选中文件后按 **`Ctrl+C`**（或点顶栏「复制」）写入系统真实文件剪贴板（`CF_HDROP`），**直接去 GitHub / 微信 `Ctrl+V` 粘贴上传**，也支持多文件一起拖出、拖入归档与空白处右键「新建文件夹」内联命名。
-- **👁️ 空格键快速预览（兼容 QuickLook + 内置零依赖秒看）**：
-  - 选中任意文件按 **`Space`（空格键）**，若装了 QuickLook 自动联动，未装则直接在右侧毛玻璃分栏内秒看高清图片、60fps 滚动阅读文本/代码/Markdown 或高清封面与详情。
-- **📁 映射硬盘任意文件夹到 Dock（不搬动原文件）**：
-  - 支持将「下载」、`D:\工作项目` 等任意硬盘目录直接映射为 Dock 独立叠放（左下角天蓝圆点标记），原文件位置完全不动，点开即时刷新。
-- **🔍 全局一键秒搜弹窗（`Alt + Space`）**：
-  - 类似 macOS Spotlight，一键跨全部快捷应用、桌面叠放与外部映射目录按中文拼音首字母秒搜，`Enter` 启动/打开、`Ctrl+Enter` 定位所在文件夹，关窗即释放内存。
-- **✨ 正宗 MacBook 连续余弦波浪放大 + 启动弹跳反馈 + 三态名称气泡**：
-  - 鼠标滑过桌面 Dock 触发零抖动 C² 余弦波浪放大（`1.54×` 跃出玻璃顶边）；点击启动应用立刻给出按下微缩、**MacBook 双跳弹跳**、发光启动点与「正在启动…」状态气泡，并异步启动绝不卡界面；
-  - 支持 **悬停毛玻璃气泡（完整名称）/ 始终显示 / 极简纯图标不显示** 三种名称模式一键切换；全像素热路径优化，老办公电脑也丝滑。
-- **📌 常用软件任意位置拖入 + 长按拖动自由调序（Dock 快捷区）**：
-  - 把常用软件（微信、Chrome、VS Code 等）**拖到快捷区任意位置松手即可精准插入该处**，也可在展开面板中右键固定；**长按快捷应用图标约 0.22 秒浮起后，左右/上下拖动即可实时丝滑调序**，单击依然零延迟直达启动。
-- **⚡ 60fps 丝滑展开交互**：
-  - **直接打字秒搜（支持中文拼音首字母）**：点开叠放直接敲键盘（如 `wx` 找微信、`txhy` 找腾讯会议、`yg` 找鱼骨图），免切输入法，支持 `↑↓←→` 方向键与 `Enter` 回车直接打开；
-  - **平滑惯性滚动**、**按时间 / 按名称一键排序**、**直接从面板拖拽文件到微信/邮件/浏览器上传框**。
-- **🎛️ 隐身贴边 & 全局呼出**：
-  - **自动贴边收起**：平时缩成屏幕边缘一条 `8px` 极细微光胶囊（0 遮挡壁纸），鼠标滑过瞬间浮出；
-  - **全局快捷键呼出（默认 `Alt + \``）**：全屏写文档、刷网页时不用切回桌面，按一下叠放栏立刻浮到最前，拿完文件自动退回桌面底层。
-- **🛡️ 随时后悔、原子容灾、多屏记忆与按需检查更新**：
-  - 所有文件都老老实实保存在 `桌面\桌面收纳\<分类>\` 真实目录里，`config.json` 采用 `fsync + .tmp` 原子落盘并保留 `.bak` 自动容灾恢复，支持按显示器拓扑/DPI 自动记忆多屏 Dock 位置；
-  - 平时 100% 零联网，仅主动点击托盘/设置中的「检查更新」时走系统原生 `winhttp.dll` 轻查新版（自动兼容公司代理）；
-  - 支持托盘 **「撤销上次整理」**、右键任意叠放 **「解散此叠放（全部放回桌面）」**、以及设置窗 **「放回未启用项」**。
+### 1. 🧊 苹果 Liquid Glass 液态毛玻璃 & 正宗 MacBook 波浪 Dock
+- **双滑块无级调教**：自研 3-Pass 真高斯柔焦模糊 + 色彩鲜活增益 + 清透边缘高光，支持 **`模糊 0%~100%`** 与 **`浓度 0%~100%`** 实时调节；提供 **液态毛玻璃 / 纯透明无框 / 深色磨砂** 三种风格，**横排 Dock / 竖排侧边栏** 自由切换。
+- **零抖动波浪放大 + 启动弹跳反馈**：鼠标滑过触发 C² 连续余弦波浪放大（`1.54×` 跃出顶边）；点击软件立刻给出按压微缩、**MacBook 双跳弹跳**、发光指示点与 `正在启动…` 气泡，同时异步拉起进程绝不卡顿界面。
+- **三态名称显示**：自由切换 **悬停气泡（MacBook 风格）/ 始终显示 / 极简纯图标**。
+- **快捷启动区任意插位 & 长按调序**：拖入常用软件到快捷栏任意位置精准落位，长按 `0.22s` 浮起后左右/上下丝滑拖动重排。
+
+### 2. 📂 左右双栏分屏 · 框选多选 · 空格快看 · 智能重命名
+- **双栏联动浏览**：点选文件夹时左侧目录保持不动并高亮，右侧紧挨弹出同款液态毛玻璃分栏，支持多级子目录钻入与一键返回；顶栏一键切换 **`☰ 列表` / `⊞ 图标`** 视图。
+- **自定义打开方式**：支持在设置中自由选择 **「单击直接打开」** 或 **「双击打开（单击选中）」**，完全贴合你的日常操作习惯。
+- **桌面级多选 & 真文件复制**：空白处拉框多选、顶栏 **`☑ 多选`** 单手挑着选、`Ctrl+A` 全选；选中后 **`Ctrl+C`** 写入系统原生文件剪贴板（`CF_HDROP`），**直接去微信、钉钉、飞书、GitHub 网页 `Ctrl+V` 粘贴上传**，也支持多文件一键拖出与拖入归档。
+- **空格键快速预览（`Space`）**：本机装了 QuickLook 自动联动，未装则直接在右侧分栏零依赖秒看高清原图、60fps 滚动阅读文本/代码/Markdown 或文件封面详情。
+- **原生级内联重命名（`F2` / 右键）**：自动分离并**保护文件扩展名**（例如改 `微信.lnk` 只改 `微信`，右侧锁住 `.lnk` 绝不误删），支持鼠标点击任意字符定位光标、`←/→/Home/End`、`Delete` 与 `Ctrl+A/C/X/V`。
+
+### 3. 🔍 全局秒搜 · 硬盘目录映射 · 0ms 贴边自动收起
+- **全局秒搜（`Alt + Space`）**：类 macOS Spotlight 悬浮搜框，一键跨所有叠放、外部映射文件夹与快捷启动软件按**中文拼音首字母**直达，`Enter` 打开、`Ctrl+Enter` 定位所在文件夹。
+- **映射任意硬盘目录（不搬原文件）**：把「下载」、`D:\工作项目` 等常用目录直接挂到 Dock 作为独立叠放（左下角天蓝圆点标识），原文件路径纹丝不动，点开即时刷新。
+- **丝滑自动贴边收起**：平时缩成屏幕边缘一条极细发光胶囊（零遮挡壁纸），鼠标滑到边缘 **0ms 瞬时浮出**；展开后拥有覆盖 Dock 及周边贴边空隙的**宽裕防误隐热区**，移开超过 1.1 秒才从容收起。
+- **全屏呼出（`Alt + \``）**：写文档、看网页时按一下立刻把叠放栏浮到最前，拿完文件自动退回桌面底层。
+
+### 4. 🛡️ 100% 安全可逆 · 低配机稳定加固
+- **智能整理不误伤**：自由勾选 10+ 文件类型，可选开启 **应用与快捷方式（含公用桌面）** 与 **桌面文件夹**；自动跳过 Office 占用中文件、下载临时文件（`.crdownload` / `.part` / `.tmp`），新创建文件默认保留 2 分钟改名保护期。
+- **随时后悔**：所有文件真实存放在 `桌面\桌面收纳\`，支持 **撤销上次整理**、**右键解散单个叠放**、**放回未启用项**；配置文件采用原子落盘 + `.bak` 自动容灾备份，并按多显示器拓扑/DPI 独立记忆 Dock 位置。
+- **全版本兼容 & 零静默闪退**：自动适配不同版本 Windows 10/11 API，内置异常自愈保护与 `%APPDATA%\WinStacks\crash.log` 诊断日志；仅在主动点击「检查更新」时通过系统 `winhttp.dll` 轻查新版。
 
 ---
 
 ## 📦 快速开始
 
-### 方式一：AI 助手 / PowerShell 一行极速安装（推荐）
-直接把下面这句话发给 **WorkBuddy / 豆包** 等 AI 助手，或直接粘贴命令到 Windows PowerShell 即可 3 秒自动下载并启动：
+### 方式一：PowerShell / AI 助手一行命令极速安装（推荐）
+将以下命令粘贴到 Windows PowerShell（或直接发给 **WorkBuddy / 豆包** 等 AI 助手执行），3 秒自动下载并启动最新版：
 
 ```powershell
 $d="$env:LOCALAPPDATA\WinStacks"; mkdir $d -Force|Out-Null; irm "https://github.com/hehao0020/WinStacks/releases/latest/download/WinStacks.exe" -OutFile "$d\WinStacks.exe"; Start-Process "$d\WinStacks.exe"
 ```
 
-### 方式二：直接下载绿色单文件
-1. 前往本仓库右侧的 **[Releases](https://github.com/hehao0020/WinStacks/releases)** 页面，下载最新版 `WinStacks.exe`；
-2. 放到任意固定目录（例如 `D:\Tools\WinStacks.exe`），**双击即可运行**（无需安装、无需管理员权限）；
-3. 首次启动会自动：
-   - 在右下角系统托盘生成蓝色叠放小图标；
-   - 按默认规则收纳桌面上散落的办公文档/表格/PPT/图片/压缩包（默认不动你的快捷方式和原有文件夹）；
-   - 开启当前用户的开机自动启动（可随时在托盘菜单取消勾选）。
+### 方式二：手动下载单文件绿色版
+1. 点击顶部或右侧 **[Releases](https://github.com/hehao0020/WinStacks/releases/latest)** 下载最新版 `WinStacks.exe`；
+2. 放到任意固定位置（如 `D:\Tools\WinStacks.exe`），**双击即可运行**（免安装、无需管理员权限）；
+3. 首次运行会自动生成托盘图标、按默认安全规则整理散落文档/表格/PPT/图片（默认不动你的快捷方式和文件夹），并开启当前用户开机自启（托盘可随时关闭）。
 
-### 方式二：从源码编译（需要 Go 1.22+）
-本程序**零第三方依赖**、**无需 CGO / GCC**，在 Windows 下 3 秒即可编译出单文件：
+### 方式三：从源码编译（Go 1.22+）
+零第三方依赖、无需 CGO / GCC，3 秒出包：
 
 ```powershell
 git clone https://github.com/hehao0020/WinStacks.git
@@ -127,70 +134,71 @@ cd WinStacks
 # 运行单元测试
 go test -v ./...
 
-# 编译无黑框绿色单文件（约 2.7 MB）
+# 编译无黑框绿色单文件（约 3.2 MB）
 go build -trimpath -ldflags "-H windowsgui -s -w" -o WinStacks.exe .
 ```
 
 ---
 
-## 📖 基础使用速览
+## ⌨️ 高频快捷键与操作速查
 
-> 更详尽的图文步骤、自定义新分类、公用桌面授权与彻底卸载方法，请参阅 **[📖 完整使用教程 (docs/GUIDE.md)](docs/GUIDE.md)**。
+> 更多进阶技巧、自定义 JSON 分类与彻底卸载指南，详见 **[📖 保姆级完整使用教程 (docs/GUIDE.md)](docs/GUIDE.md)**。
 
-| 想要做的事 | 操作方法 |
+| 场景 | 快捷操作 |
 | :--- | :--- |
-| **打开收纳设置** | 在桌面叠放栏或右下角托盘图标点 **右键 →「收纳设置…」** |
-| **收纳应用 / 文件夹** | 打开「收纳设置…」，打开顶部 **「应用与快捷方式」** 或 **「桌面文件夹」** 拨动开关，点 **「应用并整理」** |
-| **切换横排 / 竖排** | 右键叠放栏选 **「排布：横排 / 竖排」**，或在「收纳设置…」里切换；按住叠放栏可拖动到屏幕任意位置 |
-| **无级调节毛玻璃透明度** | 打开「收纳设置…」→ 拖动 **「浓度 (0%~100%)」** 滑块，桌面实时预览 |
-| **固定常用软件一键启动** | 把软件图标直接**拖到叠放栏上松手**，或点开「应用」叠放后**右键软件 →「固定到叠放栏」** |
-| **在几十个文件里秒找目标** | 点开叠放后**直接敲键盘**（支持英文、数字和中文拼音首字母，如 `wx`、`qq`），按 `Enter` 打开，`Esc` 清除 |
-| **全屏工作时随时呼出** | 按 **`Alt + \``**（Tab 键上方，如冲突会自动回退为 `Win + Alt + D`），再按一次或按 `Esc` 退回底层 |
-| **把某个文件/整个叠放放回桌面** | 单个文件：展开后右键 → **「放回桌面（保持不收纳）」**；整个分类：右键叠放栏对应卡片 → **「解散此叠放」** |
+| **全局跨目录秒搜** | **`Alt + Space`**（冲突自动回退 `Win + Alt + S`），直接敲拼音首字母如 `wx`、`xm` |
+| **全屏工作时呼出 Dock** | **`Alt + \``**（Tab 键上方，冲突自动回退 `Win + Alt + D`），再按或 `Esc` 退回底层 |
+| **空格快速预览文件** | 展开面板选中/悬停文件后按 **`Space`**（优先联动 QuickLook，否则内置毛玻璃秒看） |
+| **保护后缀重命名** | 选中文件按 **`F2`** 或右键「重命名」（自动锁尾缀，支持鼠标点选光标与方向键） |
+| **多选 & 复制上传** | 空白处拉框 / 点顶栏 **`☑ 多选`** / **`Ctrl+A`** → **`Ctrl+C`** 直接去微信/GitHub 粘贴 |
+| **固定/调序常用软件** | 拖入快捷区任意位置即插入；**长按 0.22 秒**浮起后左右拖动自由调序 |
+| **移动 Dock / 调外观** | 按住 Dock 任意处丝滑拖动（零闪烁）；右键 Dock 或托盘 → **「收纳设置…」** |
 
 ---
 
-## 🧠 架构黑科技：为什么能做到后台内存 `< 1 MB`？
+## 🧠 架构揭秘：为什么后台常驻能压到 `0.38 MB`？
 
-1. **纯 Go + 零第三方库 + 零浏览器内核**：所有 Win32 窗口、32 位预乘 Alpha 抗锯齿圆角、苹果 Liquid Glass 光影与文字微阴影均直接操作内存 DIB，无需 Electron / WebView2 / Qt / WPF。
-2. **彻底阻断输入法寄生注入**：启动创窗前调用 `ImmDisableIME(0xFFFFFFFF)`，杜绝第三方中文输入法（如搜狗等）向本进程注入 `30 MB+` 模块；同时使用仅 50 字节的 Windows GBK 边界表实现零依赖中文拼音首字母秒搜。
-3. **短命异步缩略图 Worker 进程隔离**：Windows `IShellItemImageFactory` COM 引擎会往调用进程永久加载 `windows.storage` / `ieframe` / `d2d1` 等约 `40 MB` 堆内存。WinStacks 将缩略图提取完全剥离到极短命的子进程（`-thumb-worker`），通过内存管道异步分批传回像素后子进程秒退，操作系统 100% 物理回收全部 COM 内存，主进程永远只加载约 `27` 个最精简系统模块！
-4. **背景预渲染缓存 + 自动工作集修剪**：玻璃底图预渲染缓存复用（60fps 滚动/悬停单帧 `< 1 ms`），关闭展开面板或设置窗后立即释放大图缓存并触发 `SetProcessWorkingSetSize(-1, -1)` 归还空闲物理页。
+1. **纯 Go + 原生 Win32，零浏览器内核**：所有圆角、高斯毛玻璃、文字微阴影均直接操作内存 32-bit 预乘 Alpha DIB，彻底告别 Electron / WebView2 / Qt 的百兆开销。
+2. **阻断输入法寄生注入**：创窗前调用 `ImmDisableIME(0xFFFFFFFF)`，拦截第三方中文输入法注入 `30 MB+` 模块；内建仅 50 字节 GBK 边界表实现零依赖拼音首字母检索。
+3. **短命 Worker 进程隔离 COM 缩略图**：Windows `IShellItemImageFactory` 会在宿主进程永久滞留 `~40 MB` Shell/COM 堆内存。WinStacks 将提取任务剥离到短命 `-thumb-worker` 子进程，管道回传并落盘极速缓存（`thumbs.bin`）后子进程秒退，操作系统 100% 回收全部内存，主进程永远仅加载 `~26` 个最精简系统 DLL！
+4. **帧级像素缓存 + 闲时工作集修剪**：玻璃底座像素缓存复用与定点双线性加速渲染，关窗即释放大画布并调用 `SetProcessWorkingSetSize(-1, -1)` 归还空闲物理页。
 
 ---
 
 ## ❓ 常见问题 FAQ
 
 <details>
-<summary><b>1. 如果以后不想用了，我的文件会丢吗？怎么彻底还原？</b></summary>
+<summary><b>1. 以后不想用了，文件会丢吗？怎么一键全部放回桌面？</b></summary>
 
-完全不会丢！所有文件都在你桌面的 `桌面收纳` 文件夹下按真实子目录存着。
-- 想一键全放回桌面：在「收纳设置…」里取消勾选所有分类，点 **「放回未启用项」**（或右键每个叠放选 **「解散此叠放」**）；
-- 然后在右下角托盘取消勾选 **「开机自动启动」** 并点 **「退出」**，删除 `WinStacks.exe` 即可彻底清理干净，无任何系统残留。
+完全不会丢！所有文件都在 `桌面\桌面收纳\` 的真实子目录中。
+- 打开「收纳设置…」取消勾选所有分类，点 **「放回未启用项」**（或右键每个叠放选 **「解散此叠放」**），所有文件瞬间还原回桌面；
+- 在右下角托盘取消勾选 **「开机自动启动」** 并点 **「退出」**，删除 `WinStacks.exe` 即可彻底清理，零注册表/系统垃圾残留。
 </details>
 
 <details>
-<summary><b>2. 为什么开启「应用与快捷方式」时偶尔会弹出 Windows UAC 授权提示？</b></summary>
+<summary><b>2. 为什么收纳「应用与快捷方式」时偶尔会弹出 UAC 授权提示？</b></summary>
 
-Windows 桌面上的软件图标分为「当前用户桌面」和「公用桌面（`C:\Users\Public\Desktop`）」。公用桌面部分由安装程序创建的图标受系统管理员权限保护。当你主动点击「应用并整理」或「立即整理桌面」且遇到受保护的公用桌面图标时，WinStacks 会通过 Windows 官方 UAC 提权一次性搬运它们；平时后台自动监控绝不会突然弹 UAC 打扰你。
+Windows 桌面图标分为当前用户桌面与公用桌面（`C:\Users\Public\Desktop`），部分安装程序创建的公用桌面图标需要管理员权限移动。只有当你主动点击「应用并整理」或「立即整理桌面」且遇到受保护图标时才会弹一次系统官方 UAC；平时后台自动整理绝不打扰。
 </details>
 
 <details>
-<summary><b>3. 如何添加自定义文件后缀或新增自己的分类？</b></summary>
+<summary><b>3. 如何添加自定义分类或新文件后缀？</b></summary>
 
-右键托盘或打开「收纳设置…」→ 点左下角 **「高级规则(JSON)」**，记事本会打开 `%APPDATA%\WinStacks\config.json`。按格式在 `categories` 中新增分类或添加后缀（例如 `.fig`、`.sketch`、`.blend`），保存后在托盘点 **「重新加载规则」** 立即生效。详情见 [docs/GUIDE.md](docs/GUIDE.md)。
+打开「收纳设置…」点左下角 **「高级规则(JSON)」** 编辑 `%APPDATA%\WinStacks\config.json`，在 `categories` 中增改扩展名（如 `.fig`、`.psd`、`.blend`），保存后在托盘点 **「重新加载规则」** 立即生效。
 </details>
 
 <details>
-<summary><b>4. 如何从任务栏/桌面快捷找回隐藏的叠放栏？</b></summary>
+<summary><b>4. 遇到问题或有好点子怎么反馈？</b></summary>
 
-点击屏幕右下角系统托盘里的蓝色叠放图标，勾选 **「显示桌面叠放栏」**；如果你开启了 **「自动贴边收起」**，把鼠标移到屏幕最底/最右侧的细微光条上，或直接按 **`Alt + \``** 即可唤出。
+欢迎直接提交 [GitHub Issue](https://github.com/hehao0020/WinStacks/issues) 或发送邮件至 **hehao2024@163.com**。若遇到异常情况，可顺手附上 `%APPDATA%\WinStacks\crash.log`（如有），能帮助我第一时间定位修复。
 </details>
 
 ---
 
-## 🤝 参与贡献与开源协议
+## ✉️ 联系作者与开源协议
 
-欢迎提交 Issue 反馈问题、提出创意建议，或直接发起 Pull Request！
+- **反馈建议 / 问题汇报 / 交流合作**：[hehao2024@163.com](mailto:hehao2024@163.com)
+- **问题追踪与功能投票**：[GitHub Issues](https://github.com/hehao0020/WinStacks/issues)
+- **开源协议**：本项目基于 **[MIT License](LICENSE)** 开源，欢迎自由使用、分享、二次开发与提交 PR。
 
-本项目基于 **[MIT License](LICENSE)** 开源，可自由使用、修改与分发。如果它帮你的 Windows 桌面变得清爽了，欢迎点一颗 **Star ⭐** 支持一下！
+如果 **WinStacks** 让你的 Windows 桌面变得清爽顺手，欢迎顺手点一颗 **Star ⭐** 支持一下！

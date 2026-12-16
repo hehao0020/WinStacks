@@ -42,6 +42,10 @@ var (
 	panelCls        *uint16
 	panelCanvas     *Canvas
 	panelBackdrop   *BackdropSample // 覆盖整个固定外框的 1/4 降采样背景，玻璃伸缩时像素严格对齐零漂移
+	panelBackdropX  int32           // 当前 panelBackdrop 对应的展开窗口坐标与尺寸（自动隐藏收起/滑出时直接复用，0ms 无闪现！）
+	panelBackdropY  int32
+	panelBackdropW  int32
+	panelBackdropH  int32
 	panelHover      = slotHit{index: -1}
 	panelOpen       = -1
 	panelScales     []float64 // 连续平滑放大系数 (1.0 ~ 1.54)
@@ -54,8 +58,12 @@ var (
 	panelTracking   bool
 	panelCollapsed  bool
 	panelRaised     bool
+	panelMenuOpen   bool
+	panelHideWatch  bool
+	panelLeaveSince time.Time
 	panelPosX       int32
 	panelPosY       int32
+	panelEdgeSide   int // 自动隐藏贴边方向：横排 0=底边 1=顶边；竖排 0=右边 1=左边
 	dragStartCur    POINT
 	dragStartRect   RECT
 	panelDownLocal  POINT
@@ -142,12 +150,73 @@ func panelExpandedSize() (int32, int32) {
 
 func panelSize() (int32, int32) {
 	if panelCollapsed {
+		dw, dh := baseDockDims()
 		if isHorizontal() {
-			return sc(156), sc(8)
+			// 宽裕隐形触发热区（视觉上仍仅画贴边 156x6 细光条），鼠标滑向边缘 0ms 瞬时呼出
+			return max(sc(220), min(dw, sc(420))), sc(22)
 		}
-		return sc(8), sc(136)
+		return sc(22), max(sc(180), min(dh, sc(360)))
 	}
 	return panelExpandedSize()
+}
+
+// panelKeepAliveRect 计算自动隐藏展开时的慷慨悬停保活热区：
+// 覆盖完整玻璃底座、放大跃出图标、悬浮名称气泡，并与贴边任务栏/屏幕边缘之间完全连通，鼠标在周边移动绝不会误隐。
+func panelKeepAliveRect(glass, wa RECT, horiz bool) RECT {
+	if horiz {
+		r := RECT{
+			Left:   glass.Left - sc(56),
+			Top:    glass.Top - sc(96),
+			Right:  glass.Right + sc(56),
+			Bottom: glass.Bottom + sc(72),
+		}
+		if (glass.Top+glass.Bottom)/2 >= (wa.Top+wa.Bottom)/2 {
+			if wa.Bottom > r.Bottom {
+				r.Bottom = wa.Bottom
+			}
+		} else {
+			if wa.Top < r.Top {
+				r.Top = wa.Top
+			}
+		}
+		return r
+	}
+	r := RECT{
+		Left:   glass.Left - sc(88),
+		Top:    glass.Top - sc(56),
+		Right:  glass.Right + sc(88),
+		Bottom: glass.Bottom + sc(56),
+	}
+	if (glass.Left+glass.Right)/2 >= (wa.Left+wa.Right)/2 {
+		if wa.Right > r.Right {
+			r.Right = wa.Right
+		}
+	} else {
+		if wa.Left < r.Left {
+			r.Left = wa.Left
+		}
+	}
+	return r
+}
+
+func startAutoHideWatch() {
+	if panelHwnd == 0 || !cfg.AutoHide || panelCollapsed {
+		return
+	}
+	if !panelHideWatch {
+		panelHideWatch = true
+		pSetTimer.Call(panelHwnd, timerPanelHide, 150, 0)
+	}
+}
+
+func stopAutoHideWatch() {
+	if panelHideWatch {
+		panelHideWatch = false
+		if panelHwnd != 0 {
+			pKillTimer.Call(panelHwnd, timerPanelHide)
+		}
+	}
+	panelLeaveSince = time.Time{}
 }
 
 // panelGlassRect 返回玻璃底座在屏幕上的真实可见矩形（不含透明跃出缓冲区，供展开面板贴边定位）。
@@ -249,10 +318,13 @@ func computeDockFrame() dockFrame {
 		// 夹在固定窗口宽度内防越界
 		maxW := float64(w - sc(4))
 		if total > maxW {
-			ratio := (maxW - float64(pPad()*2) - sep) / (total - float64(pPad()*2) - sep)
-			total = maxW
-			for i := range f.items {
-				f.items[i].span *= ratio
+			denom := total - float64(pPad()*2) - sep
+			if denom > 1 {
+				ratio := math.Max(0.1, (maxW-float64(pPad()*2)-sep)/denom)
+				total = maxW
+				for i := range f.items {
+					f.items[i].span *= ratio
+				}
 			}
 		}
 		f.gx0 = (float64(w) - total) * 0.5
@@ -282,10 +354,13 @@ func computeDockFrame() dockFrame {
 		}
 		maxH := float64(h - sc(4))
 		if total > maxH {
-			ratio := (maxH - float64(pPad()*2) - sep) / (total - float64(pPad()*2) - sep)
-			total = maxH
-			for i := range f.items {
-				f.items[i].span *= ratio
+			denom := total - float64(pPad()*2) - sep
+			if denom > 1 {
+				ratio := math.Max(0.1, (maxH-float64(pPad()*2)-sep)/denom)
+				total = maxH
+				for i := range f.items {
+					f.items[i].span *= ratio
+				}
 			}
 		}
 		f.gx0 = float64(pVertPop())
@@ -447,15 +522,15 @@ func setAutoHide(on bool) {
 	cfg.AutoHide = on
 	saveConfig()
 	if !on {
-		pKillTimer.Call(panelHwnd, timerPanelHide)
+		stopAutoHideWatch()
 		if panelCollapsed {
 			panelCollapsed = false
-			panelBackdrop = nil
 			updatePanel()
 		}
 	} else if !popupVisible && !panelRaised {
+		// 开启自动隐藏前若展开态背景还未缓存，先保留现有缓存方便下次 0ms 秒出
+		stopAutoHideWatch()
 		panelCollapsed = true
-		panelBackdrop = nil
 		updatePanel()
 	}
 }
@@ -468,7 +543,7 @@ func toggleRaisePanel() {
 		lowerPanel()
 		return
 	}
-	pKillTimer.Call(panelHwnd, timerPanelHide)
+	stopAutoHideWatch()
 	panelRaised = true
 	panelCollapsed = false
 	panelBackdrop = nil
@@ -483,6 +558,7 @@ func lowerPanel() {
 	panelRaised = false
 	hidePopup()
 	if cfg.AutoHide {
+		stopAutoHideWatch()
 		panelCollapsed = true
 	}
 	panelBackdrop = nil
@@ -504,6 +580,7 @@ func recapturePanelBackdrop() {
 	w, h := panelSize()
 	pShowWindow.Call(panelHwnd, SW_HIDE)
 	panelBackdrop = captureBackdrop(panelPosX, panelPosY, w, h)
+	panelBackdropX, panelBackdropY, panelBackdropW, panelBackdropH = panelPosX, panelPosY, w, h
 	pSetWindowPos.Call(panelHwnd, panelZOrder(), uintptr(panelPosX), uintptr(panelPosY), uintptr(w), uintptr(h), SWP_NOACTIVATE|SWP_SHOWWINDOW)
 }
 
@@ -669,32 +746,35 @@ func updatePanel() {
 			x = ex + (ew-w)/2
 			x = max(wa.Left+sc(8), min(x, wa.Right-w-sc(8)))
 			if (ey + eh/2) > (wa.Top+wa.Bottom)/2 {
-				y = wa.Bottom - h - sc(2)
+				panelEdgeSide = 0
+				y = wa.Bottom - h
 			} else {
-				y = wa.Top + sc(2)
+				panelEdgeSide = 1
+				y = wa.Top
 			}
 		} else {
 			y = ey + (eh-h)/2
 			y = max(wa.Top+sc(8), min(y, wa.Bottom-h-sc(8)))
 			if (ex + ew/2) > (wa.Left+wa.Right)/2 {
-				x = wa.Right - w - sc(2)
+				panelEdgeSide = 0
+				x = wa.Right - w
 			} else {
-				x = wa.Left + sc(2)
+				panelEdgeSide = 1
+				x = wa.Left
 			}
 		}
 	}
 
-	prevW, prevH := int32(0), int32(0)
-	if panelCanvas != nil {
-		prevW, prevH = panelCanvas.w, panelCanvas.h
-	}
-	moved := x != panelPosX || y != panelPosY || prevW != w || prevH != h
 	panelPosX, panelPosY = x, y
 
-	if !panelCollapsed && cfg.Theme != "clear" && cfg.GlassBlur > 0 && (moved || panelBackdrop == nil) {
-		pShowWindow.Call(panelHwnd, SW_HIDE)
-		panelBackdrop = captureBackdrop(x, y, w, h)
-	} else if panelCollapsed || cfg.Theme == "clear" || cfg.GlassBlur <= 0 {
+	if !panelCollapsed && cfg.Theme != "clear" && cfg.GlassBlur > 0 {
+		cacheValid := panelBackdrop != nil && panelBackdropX == x && panelBackdropY == y && panelBackdropW == w && panelBackdropH == h
+		if !cacheValid {
+			pShowWindow.Call(panelHwnd, SW_HIDE)
+			panelBackdrop = captureBackdrop(x, y, w, h)
+			panelBackdropX, panelBackdropY, panelBackdropW, panelBackdropH = x, y, w, h
+		}
+	} else if cfg.Theme == "clear" || cfg.GlassBlur <= 0 {
 		panelBackdrop = nil
 	}
 
@@ -708,6 +788,11 @@ func updatePanel() {
 	ensurePanelScales()
 	requestPanelThumbs()
 	renderPanel()
+	if cfg.AutoHide && !panelCollapsed {
+		startAutoHideWatch()
+	} else {
+		stopAutoHideWatch()
+	}
 }
 
 func panelHitSlot(x, y int32) slotHit {
@@ -780,18 +865,21 @@ func finishDrag() {
 	nx := max(wa.Left, min(r.Left, wa.Right-w))
 	ny := max(wa.Top, min(r.Top, wa.Bottom-h))
 	panelPosX, panelPosY = nx, ny
-	if nx != r.Left || ny != r.Top {
-		pSetWindowPos.Call(panelHwnd, panelZOrder(), uintptr(nx), uintptr(ny), 0, 0, SWP_NOSIZE|SWP_NOACTIVATE)
-	}
+	pSetWindowPos.Call(panelHwnd, panelZOrder(), uintptr(nx), uintptr(ny), 0, 0, SWP_NOSIZE|SWP_NOACTIVATE)
 	saveCurrentDisplayPos(nx, ny)
 	saveConfig()
 	if cfg.Theme != "clear" && cfg.GlassBlur > 0 {
 		recapturePanelBackdrop()
 	}
 	renderPanel()
+	if cfg.AutoHide && !panelCollapsed {
+		panelLeaveSince = time.Time{}
+		startAutoHideWatch()
+	}
 }
 
 func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
+	defer recoverCrash("panelProc")
 	switch uint32(msg) {
 	case WM_PAINT:
 		var ps PAINTSTRUCT
@@ -815,7 +903,8 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 0
 		}
 	case WM_WINDOWPOSCHANGING:
-		if !panelRaised {
+		// 拖动期间禁止反复强插 HWND_BOTTOM，彻底杜绝 DWM Z 序重排引起的拖动爆闪；松手 finishDrag 后统一归位。
+		if !panelRaised && !panelDragging {
 			p := (*WINDOWPOS)(unsafe.Pointer(lp))
 			p.HwndInsertAfter = HWND_BOTTOM
 			p.Flags &^= SWP_NOZORDER
@@ -834,8 +923,36 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case WM_TIMER:
 		switch wp {
 		case timerPanelHide:
-			pKillTimer.Call(hwnd, timerPanelHide)
-			if cfg.AutoHide && !panelTracking && !popupVisible && !panelDragging && !panelRaised && quickReorderIdx < 0 {
+			if !cfg.AutoHide || panelCollapsed {
+				stopAutoHideWatch()
+				return 0
+			}
+			// 展开弹窗/拖动/重排/右键菜单/启动动画期间，或鼠标仍处于宽裕保活热区内，绝不收起
+			if popupVisible || sideVisible || panelDragging || quickReorderIdx >= 0 || panelRaised || panelMenuOpen || launchText != "" {
+				panelLeaveSince = time.Time{}
+				return 0
+			}
+			cur := cursorPos()
+			gr := panelGlassRect()
+			wa := workAreaAt((gr.Left+gr.Right)/2, (gr.Top+gr.Bottom)/2)
+			keep := panelKeepAliveRect(gr, wa, isHorizontal())
+			if inRect(keep, cur.X, cur.Y) {
+				panelLeaveSince = time.Time{}
+				return 0
+			}
+			if panelLeaveSince.IsZero() {
+				panelLeaveSince = time.Now()
+				return 0
+			}
+			// 鼠标真正持续离开宽裕安全区 1.1 秒后才从容收起，彻底告别误隐和爆闪
+			if time.Since(panelLeaveSince) >= 1100*time.Millisecond {
+				stopAutoHideWatch()
+				panelMouseIn = false
+				panelHover = slotHit{index: -1}
+				stopPanelAnim()
+				for i := range panelScales {
+					panelScales[i] = 1.0
+				}
 				panelCollapsed = true
 				updatePanel()
 			}
@@ -876,11 +993,12 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 	case WM_MOUSEMOVE:
 		x, y := lparamXY(lp)
-		pKillTimer.Call(hwnd, timerPanelHide)
+		panelLeaveSince = time.Time{}
 		if panelCollapsed {
 			panelCollapsed = false
-			panelBackdrop = nil
 			updatePanel()
+			startAutoHideWatch()
+			return 0
 		}
 		if quickReorderIdx >= 0 && quickReorderIdx < len(quickItems) {
 			f := computeDockFrame()
@@ -955,7 +1073,10 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 				cur := cursorPos()
 				nx := dragStartRect.Left + (cur.X - dragStartCur.X)
 				ny := dragStartRect.Top + (cur.Y - dragStartCur.Y)
-				pSetWindowPos.Call(hwnd, panelZOrder(), uintptr(nx), uintptr(ny), 0, 0, SWP_NOSIZE|SWP_NOACTIVATE)
+				if nx != panelPosX || ny != panelPosY {
+					panelPosX, panelPosY = nx, ny
+					moveLayeredWindow(hwnd, nx, ny)
+				}
 			}
 			return 0
 		}
@@ -984,15 +1105,16 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		panelMouseIn = false
 		panelHover = slotHit{index: -1}
 		startPanelAnim() // 平滑回落至 1.0 后自动停掉定时器
-		if cfg.AutoHide && !popupVisible && !panelDragging && !panelRaised {
-			pSetTimer.Call(hwnd, timerPanelHide, 450, 0)
+		if cfg.AutoHide && !panelCollapsed {
+			startAutoHideWatch()
 		}
 		return 0
 	case WM_LBUTTONDOWN:
 		if panelCollapsed {
 			panelCollapsed = false
-			panelBackdrop = nil
+			panelLeaveSince = time.Time{}
 			updatePanel()
+			startAutoHideWatch()
 			return 0
 		}
 		x, y := lparamXY(lp)
@@ -1071,6 +1193,7 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		panelMenu(panelHitSlot(x, y))
 		return 0
 	case WM_DESTROY:
+		stopAutoHideWatch()
 		stopPanelAnim()
 		if panelCanvas != nil {
 			panelCanvas.close()
@@ -1143,7 +1266,10 @@ func panelMenu(hit slotHit) {
 		menuItem{ID: 3, Text: "叠放栏回到默认位置"},
 		menuItem{ID: 4, Text: "隐藏叠放栏（可在托盘重新打开）"},
 	)
-	switch trackMenu(mainHwnd, items) {
+	panelMenuOpen = true
+	cmd := trackMenu(mainHwnd, items)
+	panelMenuOpen = false
+	switch cmd {
 	case 31:
 		if targetQuick != "" {
 			shellOpen(targetQuick, "")
@@ -1242,9 +1368,31 @@ func renderPanel() {
 	cv.resetClip()
 
 	if panelCollapsed {
-		cr := float64(min(w, h)) * 0.5
-		cv.fillRound(0, 0, float64(w), float64(h), cr, argb(150, 245, 248, 255))
-		cv.strokeRound(0.5, 0.5, float64(w)-0.5, float64(h)-0.5, cr, 1.0, argb(210, 255, 255, 255))
+		// 铺满一层 Alpha=1 隐形触发热区（鼠标滑到边缘 0ms 瞬时命中），视觉上仍仅画贴边的精致细光条
+		cv.fillRect(0, 0, w, h, argb(1, 0, 0, 0))
+		if isHorizontal() {
+			barW := float64(min(sc(156), w-sc(16)))
+			barH := float64(sc(6))
+			bx0 := (float64(w) - barW) * 0.5
+			by0 := float64(h) - barH - float64(sc(2))
+			if panelEdgeSide == 1 {
+				by0 = float64(sc(2))
+			}
+			cr := barH * 0.5
+			cv.fillRound(bx0, by0, bx0+barW, by0+barH, cr, argb(165, 245, 248, 255))
+			cv.strokeRound(bx0+0.5, by0+0.5, bx0+barW-0.5, by0+barH-0.5, cr, 1.0, argb(220, 255, 255, 255))
+		} else {
+			barW := float64(sc(6))
+			barH := float64(min(sc(136), h-sc(16)))
+			by0 := (float64(h) - barH) * 0.5
+			bx0 := float64(w) - barW - float64(sc(2))
+			if panelEdgeSide == 1 {
+				bx0 = float64(sc(2))
+			}
+			cr := barW * 0.5
+			cv.fillRound(bx0, by0, bx0+barW, by0+barH, cr, argb(165, 245, 248, 255))
+			cv.strokeRound(bx0+0.5, by0+0.5, bx0+barW-0.5, by0+barH-0.5, cr, 1.0, argb(220, 255, 255, 255))
+		}
 		cv.presentLayered(panelHwnd)
 		return
 	}

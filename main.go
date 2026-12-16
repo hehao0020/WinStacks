@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	appVersion      = "v1.3.0"
+	appVersion      = "v1.3.1"
 	WM_APP_CHANGED  = WM_APP + 1
 	WM_TRAY         = WM_APP + 2
 	WM_APP_SETTINGS = WM_APP + 3
@@ -45,7 +45,8 @@ var (
 func main() {
 	runtime.LockOSThread()
 	debug.SetGCPercent(20)
-	debug.SetMemoryLimit(16 << 20)
+	debug.SetMemoryLimit(32 << 20)
+	defer recoverCrash("main")
 
 	fDesktop := flag.String("desktop", "", "要整理的目录（测试用，默认是系统桌面）")
 	fData := flag.String("data", "", "配置目录（测试用）")
@@ -63,7 +64,7 @@ func main() {
 	testMode = *fDesktop != ""
 
 	// 在创建任何窗口之前全局禁用 IME，彻底杜绝第三方输入法(如搜狗 30MB+)寄生注入本进程
-	pImmDisableIME.Call(0xFFFFFFFF)
+	safeCall(pImmDisableIME, 0xFFFFFFFF)
 
 	mutexName := "Local\\WinStacks.SingleInstance"
 	if testMode {
@@ -75,8 +76,8 @@ func main() {
 		return
 	}
 
-	pSetProcessDpiAwarenessContext.Call(^uintptr(3)) // PER_MONITOR_AWARE_V2 (-4)
-	if d, _, _ := pGetDpiForSystem.Call(); d > 0 {
+	safeCall(pSetProcessDpiAwarenessContext, ^uintptr(3)) // PER_MONITOR_AWARE_V2 (-4)
+	if d, ok := safeCall(pGetDpiForSystem); ok && d > 0 {
 		dpi = int(d)
 		scale = float64(dpi) / 96
 	}
@@ -205,6 +206,7 @@ func knownFolder(id GUID) string {
 // startWatcher 使用系统文件变更通知（不轮询，空闲时 0% CPU）。
 func startWatcher(dir string) {
 	go func() {
+		defer recoverCrash("watcher")
 		h, _, _ := pFindFirstChangeNotificationW.Call(uintptr(unsafe.Pointer(u16(dir))), 1, 0x1|0x2|0x8|0x10)
 		if h == ^uintptr(0) || h == 0 {
 			return
@@ -257,6 +259,7 @@ func runCycle(manual bool) {
 }
 
 func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
+	defer recoverCrash("mainProc")
 	switch uint32(msg) {
 	case WM_APP_CHANGED:
 		pSetTimer.Call(hwnd, timerOrganize, 1500, 0) // 防抖：连续变化结束后再整理
@@ -265,7 +268,9 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		showSettings()
 		return 0
 	case WM_APP_THUMB:
-		renderPanel()
+		if !panelDragging {
+			renderPanel()
+		}
 		if popupVisible {
 			renderPopup()
 		}
@@ -305,7 +310,7 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case WM_SETTINGCHANGE, WM_DISPLAYCHANGE:
-		if d, _, _ := pGetDpiForSystem.Call(); d > 0 && int(d) != dpi {
+		if d, ok := safeCall(pGetDpiForSystem); ok && d > 0 && int(d) != dpi {
 			dpi = int(d)
 			scale = float64(dpi) / 96
 			initFonts()
@@ -482,10 +487,17 @@ func itoa(n int) string {
 	if n == 0 {
 		return "0"
 	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
 	s := ""
 	for n > 0 {
 		s = string(rune('0'+n%10)) + s
 		n /= 10
+	}
+	if neg {
+		return "-" + s
 	}
 	return s
 }
@@ -521,6 +533,7 @@ func setAutostart(on bool) {
 // checkForUpdatesAsync 仅在用户主动点击「检查更新」时用系统 winhttp.dll 发一次轻量 HEAD 请求（自动走系统/公司代理，待机 100% 零联网）。
 func checkForUpdatesAsync() {
 	go func() {
+		defer recoverCrash("checkForUpdates")
 		loc := httpHeadLocation("github.com", "/hehao0020/WinStacks/releases/latest", "WinStacks/"+appVersion)
 		idx := strings.LastIndex(loc, "/tag/")
 		if idx < 0 {

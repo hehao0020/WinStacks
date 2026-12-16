@@ -64,10 +64,10 @@ var (
 	sideCloseRect     RECT
 	sideRenOkRect     RECT
 	sideRenCancelRect RECT
+	sideRenBoxRect    RECT
 	sidePrevOpenRect  RECT
 	sidePrevLocRect   RECT
-	sideRenamePath    string
-	sideRenameText    string
+	sideRename        renameEditor
 	sideLastClickIdx  = -1
 	sideLastClickTime time.Time
 )
@@ -324,8 +324,7 @@ func openSideFolder(dir string) {
 	popupActiveDir = dir
 	sidePreview = nil
 	sidePreviewFrom = false
-	sideRenamePath = ""
-	sideRenameText = ""
+	sideRename.clear()
 	sideMulti = nil
 	sideSelectMode = false
 	sideBoxActive = false
@@ -374,8 +373,7 @@ func openSidePreview(path string, fromSideFolder bool) {
 	if !fromSideFolder {
 		popupActiveDir = path
 	}
-	sideRenamePath = ""
-	sideRenameText = ""
+	sideRename.clear()
 	sideMulti = nil
 	sideSelectMode = false
 	sideBoxActive = false
@@ -416,8 +414,7 @@ func enterSideSubFolder(dir string) {
 	}
 	sidePreview = nil
 	sidePreviewFrom = false
-	sideRenamePath = ""
-	sideRenameText = ""
+	sideRename.clear()
 	sideMulti = nil
 	sideSelectMode = false
 	sideBoxActive = false
@@ -432,7 +429,7 @@ func enterSideSubFolder(dir string) {
 	stopSideAnim()
 	resetSideCaret()
 	rebuildSideItems()
-	sideGeomCur.rows = max((int32(len(sideItems))+sideGeomCur.cols-1)/sideGeomCur.cols, 1)
+	sideGeomCur.rows = max((int32(len(sideItems))+max(sideGeomCur.cols, 1)-1)/max(sideGeomCur.cols, 1), 1)
 	renderSide()
 	requestVisibleSideThumbs()
 }
@@ -454,8 +451,7 @@ func goBackSideFolder() {
 	sideCurDir = prev
 	sideRawItems = listItems(prev)
 	sideQuery = ""
-	sideRenamePath = ""
-	sideRenameText = ""
+	sideRename.clear()
 	sideMulti = nil
 	sideSelectMode = false
 	sideBoxActive = false
@@ -466,7 +462,7 @@ func goBackSideFolder() {
 	stopSideAnim()
 	resetSideCaret()
 	rebuildSideItems()
-	sideGeomCur.rows = max((int32(len(sideItems))+sideGeomCur.cols-1)/sideGeomCur.cols, 1)
+	sideGeomCur.rows = max((int32(len(sideItems))+max(sideGeomCur.cols, 1)-1)/max(sideGeomCur.cols, 1), 1)
 	renderSide()
 	requestVisibleSideThumbs()
 }
@@ -500,8 +496,7 @@ func hideSide() {
 	sideQuery = ""
 	sidePreview = nil
 	sidePreviewFrom = false
-	sideRenamePath = ""
-	sideRenameText = ""
+	sideRename.clear()
 	sideMulti = nil
 	sideSelectMode = false
 	sideBoxActive = false
@@ -537,7 +532,7 @@ func sideRefresh() {
 	}
 	sideRawItems = listItems(sideCurDir)
 	rebuildSideItems()
-	sideGeomCur.rows = max((int32(len(sideItems))+sideGeomCur.cols-1)/sideGeomCur.cols, 1)
+	sideGeomCur.rows = max((int32(len(sideItems))+max(sideGeomCur.cols, 1)-1)/max(sideGeomCur.cols, 1), 1)
 	ms := sideMaxScroll()
 	if sideTarget > ms {
 		sideTarget = ms
@@ -576,14 +571,14 @@ func sideEnsureSelectedVisible() {
 }
 
 func sideHit(x, y int32) int {
-	if sideRenamePath != "" {
+	if sideRename.active() {
 		if inRect(sideRenOkRect, x, y) {
 			return -9
 		}
 		if inRect(sideRenCancelRect, x, y) {
 			return -10
 		}
-		if y < sideGeomCur.header {
+		if inRect(sideRenBoxRect, x, y) || y < sideGeomCur.header {
 			return -5
 		}
 	}
@@ -657,13 +652,12 @@ func sideHit(x, y int32) int {
 }
 
 func commitSideRename() {
-	if sideRenamePath == "" {
+	if !sideRename.active() {
 		return
 	}
-	oldP := sideRenamePath
-	newName := strings.TrimSpace(sideRenameText)
-	sideRenamePath = ""
-	sideRenameText = ""
+	oldP := sideRename.path
+	newName := sideRename.resultName()
+	sideRename.clear()
 	if newName != "" && newName != filepath.Base(oldP) {
 		if _, err := renamePath(oldP, newName); err != nil {
 			notify("重命名失败", err.Error())
@@ -685,6 +679,7 @@ func stepSideAnim() bool {
 }
 
 func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
+	defer recoverCrash("sideProc")
 	switch uint32(msg) {
 	case WM_PAINT:
 		var ps PAINTSTRUCT
@@ -714,7 +709,39 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 	case WM_CHAR:
 		ch := rune(wp)
-		if ch == 1 && sideRenamePath == "" && sidePreview == nil { // Ctrl+A 全选当前文件夹
+		if sideRename.active() {
+			switch ch {
+			case 1: // Ctrl+A 全选
+				sideRename.selectAll()
+				resetSideCaret()
+				renderSide()
+			case 3: // Ctrl+C 复制
+				if sideRename.text != "" {
+					copyTextToClipboard(sideRename.text)
+				}
+			case 24: // Ctrl+X 剪切
+				if sideRename.text != "" {
+					copyTextToClipboard(sideRename.text)
+					sideRename.text = ""
+					sideRename.cursor = 0
+					sideRename.selAll = false
+					resetSideCaret()
+					renderSide()
+				}
+			case 22: // Ctrl+V 在光标处粘贴
+				sideRename.insert(readTextFromClipboard())
+				resetSideCaret()
+				renderSide()
+			default:
+				if ch >= 32 && ch != 127 {
+					sideRename.insert(string(ch))
+					resetSideCaret()
+					renderSide()
+				}
+			}
+			return 0
+		}
+		if ch == 1 && sidePreview == nil { // Ctrl+A 全选当前文件夹
 			if len(sideItems) > 0 {
 				sideMulti = make(map[string]bool, len(sideItems))
 				for _, it := range sideItems {
@@ -724,7 +751,7 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 			}
 			return 0
 		}
-		if ch == 3 && sideRenamePath == "" { // Ctrl+C 复制真实文件（支持直接 Ctrl+V 上传 GitHub/微信）
+		if ch == 3 { // Ctrl+C 复制真实文件（支持直接 Ctrl+V 上传 GitHub/微信）
 			if sidePreview != nil {
 				copySelectionWithNotify([]string{sidePreview.path})
 			} else {
@@ -736,44 +763,30 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 			}
 			return 0
 		}
-		if ch == 22 { // Ctrl+V 粘贴
+		if ch == 22 { // Ctrl+V 粘贴到筛选框
 			clip := strings.ReplaceAll(strings.ReplaceAll(readTextFromClipboard(), "\r", ""), "\n", "")
-			if clip != "" {
-				if sideRenamePath != "" {
-					sideRenameText += clip
-					resetSideCaret()
-					renderSide()
-				} else if sidePreview == nil {
-					rs := append([]rune(sideQuery), []rune(clip)...)
-					if len(rs) > 24 {
-						rs = rs[:24]
-					}
-					sideQuery = string(rs)
-					sideScroll, sideTarget = 0, 0
-					stopSideAnim()
-					resetSideCaret()
-					rebuildSideItems()
-					sideGeomCur.rows = max((int32(len(sideItems))+sideGeomCur.cols-1)/sideGeomCur.cols, 1)
-					if len(sideItems) > 0 {
-						sideSelected = 0
-					} else {
-						sideSelected = -1
-					}
-					renderSide()
-					requestVisibleSideThumbs()
+			if clip != "" && sidePreview == nil {
+				rs := append([]rune(sideQuery), []rune(clip)...)
+				if len(rs) > 24 {
+					rs = rs[:24]
 				}
+				sideQuery = string(rs)
+				sideScroll, sideTarget = 0, 0
+				stopSideAnim()
+				resetSideCaret()
+				rebuildSideItems()
+				sideGeomCur.rows = max((int32(len(sideItems))+max(sideGeomCur.cols, 1)-1)/max(sideGeomCur.cols, 1), 1)
+				if len(sideItems) > 0 {
+					sideSelected = 0
+				} else {
+					sideSelected = -1
+				}
+				renderSide()
+				requestVisibleSideThumbs()
 			}
 			return 0
 		}
 		if ch >= 32 && ch != 127 {
-			if sideRenamePath != "" {
-				if len([]rune(sideRenameText)) < 120 {
-					sideRenameText += string(ch)
-					resetSideCaret()
-					renderSide()
-				}
-				return 0
-			}
 			if sidePreview != nil {
 				return 0
 			}
@@ -786,7 +799,7 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 				stopSideAnim()
 				resetSideCaret()
 				rebuildSideItems()
-				sideGeomCur.rows = max((int32(len(sideItems))+sideGeomCur.cols-1)/sideGeomCur.cols, 1)
+				sideGeomCur.rows = max((int32(len(sideItems))+max(sideGeomCur.cols, 1)-1)/max(sideGeomCur.cols, 1), 1)
 				if len(sideItems) > 0 {
 					sideSelected = 0
 				} else {
@@ -799,25 +812,54 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case WM_KEYDOWN:
 		g := sideGeomCur
-		if sideRenamePath != "" {
+		if sideRename.active() {
 			switch wp {
 			case VK_ESCAPE:
-				sideRenamePath = ""
-				sideRenameText = ""
+				sideRename.clear()
 				renderSide()
 			case VK_RETURN:
 				commitSideRename()
 			case VK_BACK:
-				rs := []rune(sideRenameText)
-				if len(rs) > 0 {
-					sideRenameText = string(rs[:len(rs)-1])
-					resetSideCaret()
-					renderSide()
-				}
+				sideRename.backspace()
+				resetSideCaret()
+				renderSide()
+			case VK_DELETE:
+				sideRename.del()
+				resetSideCaret()
+				renderSide()
+			case VK_LEFT:
+				sideRename.moveLeft()
+				resetSideCaret()
+				renderSide()
+			case VK_RIGHT:
+				sideRename.moveRight()
+				resetSideCaret()
+				renderSide()
+			case VK_HOME:
+				sideRename.moveHome()
+				resetSideCaret()
+				renderSide()
+			case VK_END:
+				sideRename.moveEnd()
+				resetSideCaret()
+				renderSide()
 			}
 			return 0
 		}
 		switch wp {
+		case VK_F2:
+			if sidePreview == nil {
+				idx := sideSelected
+				if idx < 0 && sideHover >= 0 && sideHover < len(sideItems) {
+					idx = sideHover
+				}
+				if idx >= 0 && idx < len(sideItems) {
+					sideRename.open(sideItems[idx].Path)
+					resetSideCaret()
+					renderSide()
+					forceForeground(sideHwnd)
+				}
+			}
 		case VK_SPACE:
 			if sidePreview != nil {
 				closeSidePreview()
@@ -861,7 +903,7 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 				sideSelected = -1
 				sideScroll, sideTarget = 0, 0
 				rebuildSideItems()
-				sideGeomCur.rows = max((int32(len(sideItems))+g.cols-1)/g.cols, 1)
+				sideGeomCur.rows = max((int32(len(sideItems))+max(g.cols, 1)-1)/max(g.cols, 1), 1)
 				renderSide()
 				requestVisibleSideThumbs()
 			} else {
@@ -880,7 +922,7 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 				sideScroll, sideTarget = 0, 0
 				resetSideCaret()
 				rebuildSideItems()
-				sideGeomCur.rows = max((int32(len(sideItems))+g.cols-1)/g.cols, 1)
+				sideGeomCur.rows = max((int32(len(sideItems))+max(g.cols, 1)-1)/max(g.cols, 1), 1)
 				if sideQuery == "" {
 					sideSelected = -1
 				} else if len(sideItems) > 0 {
@@ -998,6 +1040,9 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 			pSetCapture.Call(hwnd)
 			renderSide() // 按下瞬间立刻亮起触感高亮反馈
 		} else if h == -5 {
+			if sideRename.active() && inRect(sideRenBoxRect, x, y) {
+				sideRename.clickAt(x)
+			}
 			resetSideCaret()
 			renderSide()
 		} else if sidePreview == nil && h == -1 && y >= sideGeomCur.header {
@@ -1097,8 +1142,7 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 		} else if h == -9 {
 			commitSideRename()
 		} else if h == -10 {
-			sideRenamePath = ""
-			sideRenameText = ""
+			sideRename.clear()
 			renderSide()
 		} else if h == -11 && sidePreview != nil {
 			p := sidePreview.path
@@ -1151,10 +1195,13 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 			sideScroll, sideTarget = 0, 0
 			resetSideCaret()
 			rebuildSideItems()
-			sideGeomCur.rows = max((int32(len(sideItems))+sideGeomCur.cols-1)/sideGeomCur.cols, 1)
+			sideGeomCur.rows = max((int32(len(sideItems))+max(sideGeomCur.cols, 1)-1)/max(sideGeomCur.cols, 1), 1)
 			renderSide()
 			requestVisibleSideThumbs()
 		} else if h == -5 {
+			if sideRename.active() && inRect(sideRenBoxRect, x, y) {
+				sideRename.clickAt(x)
+			}
 			resetSideCaret()
 			renderSide()
 		}
@@ -1239,8 +1286,7 @@ func sideBlankMenu() {
 	case 1:
 		if created, err := createNewFolderIn(sideCurDir); err == nil {
 			sideRefresh()
-			sideRenamePath = created
-			sideRenameText = filepath.Base(created)
+			sideRename.open(created)
 			resetSideCaret()
 			renderSide()
 			forceForeground(sideHwnd)
@@ -1351,8 +1397,7 @@ func sideItemMenu(path string) {
 			notify("已复制路径", path)
 		}
 	case 10:
-		sideRenamePath = path
-		sideRenameText = filepath.Base(path)
+		sideRename.open(path)
 		resetSideCaret()
 		renderSide()
 		forceForeground(sideHwnd)
@@ -1396,7 +1441,7 @@ func renderSide() {
 
 	sideBackRect, sideCloseRect, sideLinkRect, sideSortRect, sideViewRect = RECT{}, RECT{}, RECT{}, RECT{}, RECT{}
 	sideSelBtnRect, sideSelAllRect, sideSelCopyRect, sideSelDelRect = RECT{}, RECT{}, RECT{}, RECT{}
-	sideSearchRect, sideClearRect, sideRenOkRect, sideRenCancelRect = RECT{}, RECT{}, RECT{}, RECT{}
+	sideSearchRect, sideClearRect, sideRenOkRect, sideRenCancelRect, sideRenBoxRect = RECT{}, RECT{}, RECT{}, RECT{}, RECT{}
 	sidePrevOpenRect, sidePrevLocRect = RECT{}, RECT{}
 
 	// ---------- 预览模式 ----------
@@ -1407,7 +1452,7 @@ func renderSide() {
 	}
 
 	// ---------- 标题栏：[内联重命名] 或 [‹ 返回] + 标题 + 计数 + 搜索 + 视图 + 排序 + 打开 + × ----------
-	if sideRenamePath != "" {
+	if sideRename.active() {
 		lbl := "重命名"
 		lw := textWidth(lbl, fontLabel) + sc(6)
 		cv.drawText(lbl, g.pad+sc(2), 0, g.pad+lw+sc(4), g.header, fontLabel, colTextWhite, 150, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
@@ -1432,13 +1477,8 @@ func renderSide() {
 		ibL := g.pad + lw + sc(8)
 		ibR := sideRenOkRect.Left - sc(8)
 		ibT, ibB := g.header/2-sc(13), g.header/2+sc(13)
-		cv.fillRound(float64(ibL), float64(ibT), float64(ibR), float64(ibB), float64(sc(9)), argb(58, 255, 255, 255))
-		cv.strokeRound(float64(ibL)+0.5, float64(ibT)+0.5, float64(ibR)-0.5, float64(ibB)-0.5, float64(sc(9)), 1.2, argb(185, 255, 255, 255))
-		cv.drawText(sideRenameText, ibL+sc(8), ibT, ibR-sc(8), ibB, fontName, colTextWhite, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
-		if sideCaretOn {
-			cx := min(ibL+sc(8)+textWidth(sideRenameText, fontName)+sc(1), ibR-sc(6))
-			cv.fillRect(cx, ibT+sc(5), cx+max(sc(1), 2), ibB-sc(5), argb(248, 255, 255, 255))
-		}
+		sideRenBoxRect = RECT{ibL, ibT, ibR, ibB}
+		sideRename.draw(cv, ibL, ibT, ibR, ibB, sideCaretOn)
 	} else if sideSelectMode || len(sideMulti) > 0 {
 		// 右侧分栏多选操作栏：单手挑着选 + 一键全选 / 复制文件 / 删除 / 完成
 		tx := g.pad + sc(4)

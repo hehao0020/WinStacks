@@ -61,8 +61,8 @@ var (
 	popupClearRect     RECT
 	popupRenOkRect     RECT
 	popupRenCancelRect RECT
-	popupRenamePath    string
-	popupRenameText    string
+	popupRenBoxRect    RECT
+	popupRename        renameEditor
 	popupLastClickIdx  = -1
 	popupLastClickTime time.Time
 	lastPopupClose     time.Time
@@ -104,6 +104,262 @@ func geometry() popupGeom {
 	g.w = g.pad*2 + g.cols*g.cellW + sc(8)
 	g.h = g.header + g.visRows*g.cellH + g.pad
 	return g
+}
+
+// ---------- 共享内联重命名编辑器（自动保护后缀 + 完整光标/鼠标点选定位/全选/Ctrl+C/V/X） ----------
+
+type renameEditor struct {
+	path    string
+	text    string // 仅主文件名（文件会自动分离并锁定尾缀，文件夹编辑全名）
+	ext     string // 锁定的扩展名（如 .lnk / .docx；文件夹或无后缀为空）
+	cursor  int    // rune 光标下标 0..len(runes)
+	selAll  bool   // 打开时默认全选，直接打字可一键替换，按方向键或鼠标点击即精确定位光标
+	scrollX int32  // 超长文件名水平滚动偏移
+	textL   int32  // 最近一次绘制的文本可见区左边界
+	textR   int32  // 最近一次绘制的文本可见区右边界
+}
+
+func splitRenameStemExt(base string, isDir bool) (stem, ext string) {
+	if isDir || base == "" {
+		return base, ""
+	}
+	ext = filepath.Ext(base)
+	if ext == "" || ext == base {
+		return base, ""
+	}
+	stem = strings.TrimSuffix(base, ext)
+	if stem == "" {
+		return base, ""
+	}
+	return stem, ext
+}
+
+func combineRenameResult(stem, ext string) string {
+	s := strings.TrimSpace(stem)
+	if s == "" {
+		return ""
+	}
+	if ext == "" {
+		return s
+	}
+	if len(s) > len(ext) && strings.HasSuffix(strings.ToLower(s), strings.ToLower(ext)) {
+		return s
+	}
+	return s + ext
+}
+
+func (e *renameEditor) active() bool { return e.path != "" }
+
+func (e *renameEditor) open(path string) {
+	stem, ext := splitRenameStemExt(filepath.Base(path), isDirPath(path))
+	e.path = path
+	e.text = stem
+	e.ext = ext
+	e.cursor = len([]rune(stem))
+	e.selAll = true
+	e.scrollX = 0
+}
+
+func (e *renameEditor) clear() {
+	*e = renameEditor{}
+}
+
+func (e *renameEditor) clampCursor() {
+	n := len([]rune(e.text))
+	if e.cursor < 0 {
+		e.cursor = 0
+	} else if e.cursor > n {
+		e.cursor = n
+	}
+}
+
+func (e *renameEditor) insert(s string) {
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r", ""), "\n", "")
+	if s == "" {
+		return
+	}
+	if e.selAll {
+		e.text = ""
+		e.cursor = 0
+		e.selAll = false
+	}
+	e.clampCursor()
+	rs := []rune(e.text)
+	ins := []rune(s)
+	if len(rs)+len(ins) > 120 {
+		avail := 120 - len(rs)
+		if avail <= 0 {
+			return
+		}
+		ins = ins[:avail]
+	}
+	out := make([]rune, 0, len(rs)+len(ins))
+	out = append(out, rs[:e.cursor]...)
+	out = append(out, ins...)
+	out = append(out, rs[e.cursor:]...)
+	e.text = string(out)
+	e.cursor += len(ins)
+}
+
+func (e *renameEditor) backspace() {
+	if e.selAll {
+		e.text = ""
+		e.cursor = 0
+		e.selAll = false
+		return
+	}
+	e.clampCursor()
+	if e.cursor <= 0 {
+		return
+	}
+	rs := []rune(e.text)
+	e.text = string(append(rs[:e.cursor-1], rs[e.cursor:]...))
+	e.cursor--
+}
+
+func (e *renameEditor) del() {
+	if e.selAll {
+		e.text = ""
+		e.cursor = 0
+		e.selAll = false
+		return
+	}
+	e.clampCursor()
+	rs := []rune(e.text)
+	if e.cursor >= len(rs) {
+		return
+	}
+	e.text = string(append(rs[:e.cursor], rs[e.cursor+1:]...))
+}
+
+func (e *renameEditor) moveLeft() {
+	if e.selAll {
+		e.selAll = false
+		e.cursor = 0
+		return
+	}
+	e.clampCursor()
+	if e.cursor > 0 {
+		e.cursor--
+	}
+}
+
+func (e *renameEditor) moveRight() {
+	n := len([]rune(e.text))
+	if e.selAll {
+		e.selAll = false
+		e.cursor = n
+		return
+	}
+	e.clampCursor()
+	if e.cursor < n {
+		e.cursor++
+	}
+}
+
+func (e *renameEditor) moveHome() {
+	e.selAll = false
+	e.cursor = 0
+}
+
+func (e *renameEditor) moveEnd() {
+	e.selAll = false
+	e.cursor = len([]rune(e.text))
+}
+
+func (e *renameEditor) selectAll() {
+	e.selAll = true
+	e.cursor = len([]rune(e.text))
+}
+
+func (e *renameEditor) clickAt(x int32) {
+	e.selAll = false
+	rs := []rune(e.text)
+	if len(rs) == 0 || e.textR <= e.textL {
+		e.cursor = 0
+		return
+	}
+	target := (x - e.textL) + e.scrollX
+	if target <= 0 {
+		e.cursor = 0
+		return
+	}
+	bestIdx := len(rs)
+	bestDist := int32(1 << 30)
+	for i := 0; i <= len(rs); i++ {
+		w := textWidth(string(rs[:i]), fontName)
+		d := abs32(w - target)
+		if d < bestDist {
+			bestDist = d
+			bestIdx = i
+		}
+	}
+	e.cursor = bestIdx
+}
+
+func (e *renameEditor) resultName() string {
+	return combineRenameResult(e.text, e.ext)
+}
+
+func (e *renameEditor) draw(cv *Canvas, ibL, ibT, ibR, ibB int32, caretOn bool) {
+	cv.fillRound(float64(ibL), float64(ibT), float64(ibR), float64(ibB), float64(sc(9)), argb(58, 255, 255, 255))
+	cv.strokeRound(float64(ibL)+0.5, float64(ibT)+0.5, float64(ibR)-0.5, float64(ibB)-0.5, float64(sc(9)), 1.2, argb(195, 255, 255, 255))
+
+	textL := ibL + sc(8)
+	textR := ibR - sc(8)
+	if e.ext != "" {
+		ew := min(textWidth(e.ext, fontSmall)+sc(12), max((ibR-ibL)/3, sc(36)))
+		ebR := ibR - sc(4)
+		ebL := ebR - ew
+		ebT := ibT + sc(3)
+		ebB := ibB - sc(3)
+		if ebL > textL+sc(28) {
+			cv.fillRound(float64(ebL), float64(ebT), float64(ebR), float64(ebB), float64(sc(6)), argb(42, 0, 0, 0))
+			cv.strokeRound(float64(ebL)+0.5, float64(ebT)+0.5, float64(ebR)-0.5, float64(ebB)-0.5, float64(sc(6)), 1.0, argb(72, 255, 255, 255))
+			cv.drawText(e.ext, ebL+sc(3), ebT, ebR-sc(3), ebB, fontSmall, colTextSub, 90, DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+			textR = ebL - sc(6)
+		}
+	}
+	e.textL, e.textR = textL, textR
+	visW := max(textR-textL, sc(16))
+
+	e.clampCursor()
+	rs := []rune(e.text)
+	caretRel := textWidth(string(rs[:e.cursor]), fontName)
+	fullW := textWidth(e.text, fontName)
+	if caretRel-e.scrollX > visW-sc(4) {
+		e.scrollX = caretRel - (visW - sc(4))
+	}
+	if caretRel-e.scrollX < 0 {
+		e.scrollX = caretRel
+	}
+	maxScr := max(fullW-visW+sc(4), 0)
+	if e.scrollX > maxScr {
+		e.scrollX = maxScr
+	}
+	if e.scrollX < 0 {
+		e.scrollX = 0
+	}
+
+	cv.setClip(textL, ibT+sc(1), textR, ibB-sc(1))
+	drawX := textL - e.scrollX
+	if e.selAll && fullW > 0 {
+		selR := min(drawX+fullW+sc(2), textR)
+		selL := max(drawX-sc(1), textL)
+		if selR > selL {
+			cv.fillRound(float64(selL), float64(ibT+sc(4)), float64(selR), float64(ibB-sc(4)), float64(sc(4)), argb(132, 52, 142, 255))
+		}
+	}
+	if e.text != "" {
+		cv.drawText(e.text, drawX, ibT, drawX+fullW+sc(8), ibB, fontName, colTextWhite, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	}
+	if caretOn && !e.selAll {
+		cx := drawX + caretRel
+		if cx >= textL && cx <= textR-sc(1) {
+			cv.fillRect(cx, ibT+sc(5), cx+max(sc(1), 2), ibB-sc(5), argb(250, 255, 255, 255))
+		}
+	}
+	cv.resetClip()
 }
 
 // ---------- 框选多选与真实文件复制通用工具（左侧主面板与右侧分栏共享） ----------
@@ -365,6 +621,9 @@ func positionPopup(recapture bool) {
 }
 
 func togglePopup(i int) {
+	if i < 0 || i >= len(visible) {
+		return
+	}
 	st := visible[i]
 	if popupVisible && popupStack == st {
 		hidePopup()
@@ -396,8 +655,7 @@ func showPopup(st *Stack) {
 	popupStack = st
 	popupCurDir = st.Dir
 	popupActiveDir = ""
-	popupRenamePath = ""
-	popupRenameText = ""
+	popupRename.clear()
 	popupMulti = nil
 	popupSelectMode = false
 	popupBoxActive = false
@@ -463,8 +721,7 @@ func hidePopup() {
 	popupCaretOn = false
 	popupVisible = false
 	popupQuery = ""
-	popupRenamePath = ""
-	popupRenameText = ""
+	popupRename.clear()
 	popupMulti = nil
 	popupSelectMode = false
 	popupBoxActive = false
@@ -480,8 +737,8 @@ func hidePopup() {
 	renderPanel()
 	if panelRaised {
 		lowerPanel()
-	} else if cfg.AutoHide && !panelTracking {
-		pSetTimer.Call(panelHwnd, timerPanelHide, 350, 0)
+	} else if cfg.AutoHide && !panelCollapsed {
+		startAutoHideWatch()
 	}
 	trimThumbCache(160)
 	releaseTextSurf()
@@ -490,6 +747,10 @@ func hidePopup() {
 
 func popupRefresh() {
 	if !popupVisible {
+		return
+	}
+	if popupStack == nil {
+		hidePopup()
 		return
 	}
 	found := false
@@ -548,14 +809,14 @@ func inRect(r RECT, x, y int32) bool {
 }
 
 func popupHit(x, y int32) int {
-	if popupRenamePath != "" {
+	if popupRename.active() {
 		if inRect(popupRenOkRect, x, y) {
 			return -8
 		}
 		if inRect(popupRenCancelRect, x, y) {
 			return -9
 		}
-		if y < geometry().header {
+		if inRect(popupRenBoxRect, x, y) || y < geometry().header {
 			return -5
 		}
 	}
@@ -633,13 +894,12 @@ func toggleViewMode() {
 }
 
 func commitPopupRename() {
-	if popupRenamePath == "" {
+	if !popupRename.active() {
 		return
 	}
-	oldP := popupRenamePath
-	newName := strings.TrimSpace(popupRenameText)
-	popupRenamePath = ""
-	popupRenameText = ""
+	oldP := popupRename.path
+	newName := popupRename.resultName()
+	popupRename.clear()
 	if newName != "" && newName != filepath.Base(oldP) {
 		if _, err := renamePath(oldP, newName); err != nil {
 			notify("重命名失败", err.Error())
@@ -678,6 +938,7 @@ func stepPopupAnim() bool {
 }
 
 func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
+	defer recoverCrash("popupProc")
 	switch uint32(msg) {
 	case WM_PAINT:
 		var ps PAINTSTRUCT
@@ -708,7 +969,39 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 	case WM_CHAR:
 		ch := rune(wp)
-		if ch == 1 && popupRenamePath == "" { // Ctrl+A 全选当前列表
+		if popupRename.active() {
+			switch ch {
+			case 1: // Ctrl+A 全选重命名文本
+				popupRename.selectAll()
+				resetPopupCaret()
+				renderPopup()
+			case 3: // Ctrl+C 复制当前文本
+				if popupRename.text != "" {
+					copyTextToClipboard(popupRename.text)
+				}
+			case 24: // Ctrl+X 剪切
+				if popupRename.text != "" {
+					copyTextToClipboard(popupRename.text)
+					popupRename.text = ""
+					popupRename.cursor = 0
+					popupRename.selAll = false
+					resetPopupCaret()
+					renderPopup()
+				}
+			case 22: // Ctrl+V 在光标处粘贴
+				popupRename.insert(readTextFromClipboard())
+				resetPopupCaret()
+				renderPopup()
+			default:
+				if ch >= 32 && ch != 127 {
+					popupRename.insert(string(ch))
+					resetPopupCaret()
+					renderPopup()
+				}
+			}
+			return 0
+		}
+		if ch == 1 { // Ctrl+A 全选当前列表
 			if len(popupItems) > 0 {
 				popupMulti = make(map[string]bool, len(popupItems))
 				for _, it := range popupItems {
@@ -718,7 +1011,7 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 			}
 			return 0
 		}
-		if ch == 3 && popupRenamePath == "" { // Ctrl+C 复制真实文件（支持直接粘贴上传到 GitHub/微信）
+		if ch == 3 { // Ctrl+C 复制真实文件（支持直接粘贴上传到 GitHub/微信）
 			fb := popupSelected
 			if fb < 0 && popupHover >= 0 && popupHover < len(popupItems) {
 				fb = popupHover
@@ -726,43 +1019,29 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 			copySelectionWithNotify(collectSelectedPaths(popupItems, popupMulti, fb))
 			return 0
 		}
-		if ch == 22 { // Ctrl+V 粘贴
+		if ch == 22 { // Ctrl+V 粘贴到筛选框
 			clip := strings.ReplaceAll(strings.ReplaceAll(readTextFromClipboard(), "\r", ""), "\n", "")
 			if clip != "" {
-				if popupRenamePath != "" {
-					popupRenameText += clip
-					resetPopupCaret()
-					renderPopup()
-				} else {
-					rs := append([]rune(popupQuery), []rune(clip)...)
-					if len(rs) > 24 {
-						rs = rs[:24]
-					}
-					popupQuery = string(rs)
-					popupScroll, popupTarget = 0, 0
-					stopPopupAnim()
-					resetPopupCaret()
-					rebuildPopupItems()
-					if len(popupItems) > 0 {
-						popupSelected = 0
-					} else {
-						popupSelected = -1
-					}
-					renderPopup()
-					requestVisiblePopupThumbs()
+				rs := append([]rune(popupQuery), []rune(clip)...)
+				if len(rs) > 24 {
+					rs = rs[:24]
 				}
+				popupQuery = string(rs)
+				popupScroll, popupTarget = 0, 0
+				stopPopupAnim()
+				resetPopupCaret()
+				rebuildPopupItems()
+				if len(popupItems) > 0 {
+					popupSelected = 0
+				} else {
+					popupSelected = -1
+				}
+				renderPopup()
+				requestVisiblePopupThumbs()
 			}
 			return 0
 		}
 		if ch >= 32 && ch != 127 {
-			if popupRenamePath != "" {
-				if len([]rune(popupRenameText)) < 120 {
-					popupRenameText += string(ch)
-					resetPopupCaret()
-					renderPopup()
-				}
-				return 0
-			}
 			// 搜索框为空且未在输入筛选时，空格键用于快速预览当前选中/悬停文件
 			if ch == ' ' && popupQuery == "" && (popupSelected >= 0 || (popupHover >= 0 && popupHover < len(popupItems))) {
 				return 0
@@ -785,25 +1064,52 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case WM_KEYDOWN:
 		g := geometry()
-		if popupRenamePath != "" {
+		if popupRename.active() {
 			switch wp {
 			case VK_ESCAPE:
-				popupRenamePath = ""
-				popupRenameText = ""
+				popupRename.clear()
 				renderPopup()
 			case VK_RETURN:
 				commitPopupRename()
 			case VK_BACK:
-				rs := []rune(popupRenameText)
-				if len(rs) > 0 {
-					popupRenameText = string(rs[:len(rs)-1])
-					resetPopupCaret()
-					renderPopup()
-				}
+				popupRename.backspace()
+				resetPopupCaret()
+				renderPopup()
+			case VK_DELETE:
+				popupRename.del()
+				resetPopupCaret()
+				renderPopup()
+			case VK_LEFT:
+				popupRename.moveLeft()
+				resetPopupCaret()
+				renderPopup()
+			case VK_RIGHT:
+				popupRename.moveRight()
+				resetPopupCaret()
+				renderPopup()
+			case VK_HOME:
+				popupRename.moveHome()
+				resetPopupCaret()
+				renderPopup()
+			case VK_END:
+				popupRename.moveEnd()
+				resetPopupCaret()
+				renderPopup()
 			}
 			return 0
 		}
 		switch wp {
+		case VK_F2:
+			idx := popupSelected
+			if idx < 0 && popupHover >= 0 && popupHover < len(popupItems) {
+				idx = popupHover
+			}
+			if idx >= 0 && idx < len(popupItems) {
+				popupRename.open(popupItems[idx].Path)
+				resetPopupCaret()
+				renderPopup()
+				forceForeground(popupHwnd)
+			}
 		case VK_SPACE:
 			if popupQuery == "" {
 				triggerPopupSpacePreview()
@@ -954,6 +1260,9 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 			pSetCapture.Call(hwnd)
 			renderPopup() // 按下瞬间立刻亮起触感高亮反馈
 		} else if h == -5 {
+			if popupRename.active() && inRect(popupRenBoxRect, x, y) {
+				popupRename.clickAt(x)
+			}
 			resetPopupCaret()
 			renderPopup()
 		} else if h == -1 && y >= geometry().header {
@@ -1055,8 +1364,7 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 		} else if h == -8 {
 			commitPopupRename()
 		} else if h == -9 {
-			popupRenamePath = ""
-			popupRenameText = ""
+			popupRename.clear()
 			renderPopup()
 		} else if h == -7 {
 			toggleViewMode()
@@ -1087,6 +1395,9 @@ func popupProc(hwnd, msg, wp, lp uintptr) uintptr {
 			renderPopup()
 			requestVisiblePopupThumbs()
 		} else if h == -5 {
+			if popupRename.active() && inRect(popupRenBoxRect, x, y) {
+				popupRename.clickAt(x)
+			}
 			resetPopupCaret()
 			renderPopup()
 		}
@@ -1184,8 +1495,7 @@ func popupBlankMenu() {
 				popupStack.Items = listItems(popupStack.Dir)
 			}
 			refreshAll()
-			popupRenamePath = created
-			popupRenameText = filepath.Base(created)
+			popupRename.open(created)
 			resetPopupCaret()
 			renderPopup()
 			forceForeground(popupHwnd)
@@ -1309,8 +1619,7 @@ func itemMenu(path string) {
 			notify("已复制路径", path)
 		}
 	case 10:
-		popupRenamePath = path
-		popupRenameText = filepath.Base(path)
+		popupRename.open(path)
 		resetPopupCaret()
 		renderPopup()
 		forceForeground(popupHwnd)
@@ -1355,8 +1664,8 @@ func renderPopup() {
 	// ---------- 标题栏：[重命名模式] / [多选操作栏] / 常规工具栏 ----------
 	popupLinkRect, popupSortRect, popupViewRect = RECT{}, RECT{}, RECT{}
 	popupSelBtnRect, popupSelAllRect, popupSelCopyRect, popupSelDelRect = RECT{}, RECT{}, RECT{}, RECT{}
-	popupSearchRect, popupClearRect, popupRenOkRect, popupRenCancelRect = RECT{}, RECT{}, RECT{}, RECT{}
-	if popupRenamePath != "" {
+	popupSearchRect, popupClearRect, popupRenOkRect, popupRenCancelRect, popupRenBoxRect = RECT{}, RECT{}, RECT{}, RECT{}, RECT{}
+	if popupRename.active() {
 		lbl := "重命名"
 		lw := textWidth(lbl, fontLabel) + sc(6)
 		cv.drawText(lbl, g.pad+sc(2), 0, g.pad+lw+sc(4), g.header, fontLabel, colTextWhite, 150, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
@@ -1381,13 +1690,8 @@ func renderPopup() {
 		ibL := g.pad + lw + sc(8)
 		ibR := popupRenOkRect.Left - sc(8)
 		ibT, ibB := g.header/2-sc(13), g.header/2+sc(13)
-		cv.fillRound(float64(ibL), float64(ibT), float64(ibR), float64(ibB), float64(sc(9)), argb(58, 255, 255, 255))
-		cv.strokeRound(float64(ibL)+0.5, float64(ibT)+0.5, float64(ibR)-0.5, float64(ibB)-0.5, float64(sc(9)), 1.2, argb(185, 255, 255, 255))
-		cv.drawText(popupRenameText, ibL+sc(8), ibT, ibR-sc(8), ibB, fontName, colTextWhite, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
-		if popupCaretOn {
-			cx := min(ibL+sc(8)+textWidth(popupRenameText, fontName)+sc(1), ibR-sc(6))
-			cv.fillRect(cx, ibT+sc(5), cx+max(sc(1), 2), ibB-sc(5), argb(248, 255, 255, 255))
-		}
+		popupRenBoxRect = RECT{ibL, ibT, ibR, ibB}
+		popupRename.draw(cv, ibL, ibT, ibR, ibB, popupCaretOn)
 	} else if popupSelectMode || len(popupMulti) > 0 {
 		// 多选模式顶栏：单手点选挑文件 + 一键全选 / 复制文件 / 删除 / 完成
 		tx := g.pad + sc(4)

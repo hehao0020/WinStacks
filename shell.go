@@ -133,6 +133,7 @@ func requestPanelThumbs() {
 }
 
 func fetchThumbsViaWorker(reqs []thumbReq) {
+	defer recoverCrash("fetchThumbsViaWorker")
 	defer func() {
 		thumbMu.Lock()
 		for _, r := range reqs {
@@ -276,7 +277,13 @@ func sweepThumbs(valid map[string]bool) {
 	thumbMu.Lock()
 	removed := false
 	for k := range thumbCache {
-		base := k[:strings.LastIndex(k, "|")]
+		idx := strings.LastIndex(k, "|")
+		if idx <= 0 {
+			delete(thumbCache, k)
+			removed = true
+			continue
+		}
+		base := k[:idx]
 		if !valid[base] {
 			delete(thumbCache, k)
 			removed = true
@@ -399,6 +406,7 @@ func saveThumbDiskCacheAsync() {
 		return
 	}
 	go func() {
+		defer recoverCrash("saveThumbDiskCache")
 		diskSaveMu.Lock()
 		defer diskSaveMu.Unlock()
 
@@ -437,6 +445,9 @@ func saveThumbDiskCacheAsync() {
 		bw.WriteString("WST1")
 		var hdr [13]byte
 		for _, it := range items {
+			if it.t.w <= 0 || it.t.h <= 0 || len(it.t.pixels) != int(it.t.w*it.t.h) {
+				continue
+			}
 			binary.LittleEndian.PutUint32(hdr[0:4], uint32(len(it.key)))
 			binary.LittleEndian.PutUint32(hdr[4:8], uint32(it.t.w))
 			binary.LittleEndian.PutUint32(hdr[8:12], uint32(it.t.h))
@@ -478,7 +489,7 @@ func loadThumb(path string, size int32) *Thumb {
 	if h < 0 {
 		h = -h
 	}
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || w > 1024 || h > 1024 {
 		return nil
 	}
 	bits := make([]uint32, int(w*h))
@@ -489,6 +500,9 @@ func loadThumb(path string, size int32) *Thumb {
 	bi.Header.BiPlanes = 1
 	bi.Header.BiBitCount = 32
 	hdc, _, _ := pGetDC.Call(0)
+	if hdc == 0 {
+		return nil
+	}
 	pGetDIBits.Call(hdc, hbmp, 0, uintptr(h), uintptr(unsafe.Pointer(&bits[0])), uintptr(unsafe.Pointer(&bi)), 0)
 	pReleaseDC.Call(0, hdc)
 
@@ -597,8 +611,8 @@ func startDragFiles(paths []string) {
 			return
 		}
 		var arr uintptr
-		hr, _, _ := pSHCreateShellItemArrayFromIDLists.Call(uintptr(len(pidls)), uintptr(unsafe.Pointer(&pidls[0])), uintptr(unsafe.Pointer(&arr)))
-		if hr != 0 || arr == 0 {
+		hr, ok := safeCall(pSHCreateShellItemArrayFromIDLists, uintptr(len(pidls)), uintptr(unsafe.Pointer(&pidls[0])), uintptr(unsafe.Pointer(&arr)))
+		if !ok || hr != 0 || arr == 0 {
 			return
 		}
 		hr, _, _ = syscall.SyscallN(vtable(arr)[3], arr, 0,
