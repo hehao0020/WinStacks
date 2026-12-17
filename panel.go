@@ -39,6 +39,7 @@ type dockFrame struct {
 
 var (
 	panelHwnd       uintptr
+	panelOwnerHwnd  uintptr
 	panelCls        *uint16
 	panelCanvas     *Canvas
 	panelBackdrop   *BackdropSample // 覆盖整个固定外框的 1/4 降采样背景，玻璃伸缩时像素严格对齐零漂移
@@ -386,12 +387,24 @@ func createPanel() {
 	if panelCls == nil {
 		panelCls = registerClass("WinStacksPanel", 0, panelProc)
 	}
-	progman, _, _ := pFindWindowW.Call(uintptr(unsafe.Pointer(u16("Progman"))), 0)
+	panelOwnerHwnd = desktopIconHost()
 	panelHwnd, _, _ = pCreateWindowExW.Call(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_LAYERED|WS_EX_ACCEPTFILES,
 		uintptr(unsafe.Pointer(panelCls)), uintptr(unsafe.Pointer(u16("桌面叠放"))),
-		WS_POPUP, 0, 0, 10, 10, progman, 0, hInstance, 0)
+		WS_POPUP, 0, 0, 10, 10, panelOwnerHwnd, 0, hInstance, 0)
 	pDragAcceptFiles.Call(panelHwnd, 1)
 	applyPanelTheme()
+}
+
+// syncPanelDesktopOwner 在动态壁纸启动/重启或显示器变更后，重新把叠放栏绑定到最新的桌面图标层宿主窗口，防止被壁纸盖住。
+func syncPanelDesktopOwner() {
+	if panelHwnd == 0 {
+		return
+	}
+	host := desktopIconHost()
+	if host != 0 && host != panelOwnerHwnd {
+		safeCall(pSetWindowLongPtrW, panelHwnd, gwlHwndParent, host)
+		panelOwnerHwnd = host
+	}
 }
 
 func applyPanelTheme() {
@@ -714,6 +727,7 @@ func updatePanel() {
 	if panelHwnd == 0 {
 		return
 	}
+	syncPanelDesktopOwner()
 	if !cfg.ShowPanel || !hasPanelItems() {
 		pShowWindow.Call(panelHwnd, SW_HIDE)
 		panelBackdrop = nil
@@ -944,8 +958,8 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 				panelLeaveSince = time.Now()
 				return 0
 			}
-			// 鼠标真正持续离开宽裕安全区 1.1 秒后才从容收起，彻底告别误隐和爆闪
-			if time.Since(panelLeaveSince) >= 1100*time.Millisecond {
+			// 鼠标真正持续离开宽裕安全区 3 秒后才从容收起，彻底告别误隐和爆闪
+			if time.Since(panelLeaveSince) >= 3000*time.Millisecond {
 				stopAutoHideWatch()
 				panelMouseIn = false
 				panelHover = slotHit{index: -1}
@@ -1263,6 +1277,11 @@ func panelMenu(hit slotHit) {
 		menuItem{ID: 12, Text: "外观：纯透明（无底框）", Checked: cfg.Theme == "clear"},
 		menuItem{ID: 13, Text: "外观：深色磨砂玻璃", Checked: cfg.Theme == "frosted"},
 		menuItem{},
+		menuItem{ID: 40, Text: "任务栏：系统默认", Checked: taskbarMode() == "off"},
+		menuItem{ID: 41, Text: "任务栏：全透明", Checked: taskbarMode() == "clear"},
+		menuItem{ID: 42, Text: "任务栏：磨砂玻璃", Checked: taskbarMode() == "blur"},
+		menuItem{ID: 43, Text: "任务栏：沉浸隐藏（滑底呼出）", Checked: taskbarMode() == "autohide"},
+		menuItem{},
 		menuItem{ID: 3, Text: "叠放栏回到默认位置"},
 		menuItem{ID: 4, Text: "隐藏叠放栏（可在托盘重新打开）"},
 	)
@@ -1334,6 +1353,14 @@ func panelMenu(hit slotHit) {
 		setTheme("clear")
 	case 13:
 		setTheme("frosted")
+	case 40:
+		setTaskbarMode("off")
+	case 41:
+		setTaskbarMode("clear")
+	case 42:
+		setTaskbarMode("blur")
+	case 43:
+		setTaskbarMode("autohide")
 	case 3:
 		cfg.PanelPosSet = false
 		if cfg.DisplayPos != nil {

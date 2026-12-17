@@ -193,6 +193,24 @@ type BROWSEINFOW struct {
 	IImage         int32
 }
 
+type APPBARDATA struct {
+	CbSize           uint32
+	HWnd             uintptr
+	UCallbackMessage uint32
+	UEdge            uint32
+	Rc               RECT
+	LParam           uintptr
+}
+
+type RTL_OSVERSIONINFOW struct {
+	DwOSVersionInfoSize uint32
+	DwMajorVersion      uint32
+	DwMinorVersion      uint32
+	DwBuildNumber       uint32
+	DwPlatformId        uint32
+	SzCSDVersion        [128]uint16
+}
+
 const (
 	WM_NULL              = 0x0000
 	WM_DESTROY           = 0x0002
@@ -208,6 +226,7 @@ const (
 	WM_CHAR              = 0x0102
 	WM_TIMER             = 0x0113
 	WM_HOTKEY            = 0x0312
+	WM_THEMECHANGED      = 0x031A
 	WM_MOUSEMOVE         = 0x0200
 	WM_LBUTTONDOWN       = 0x0201
 	WM_LBUTTONUP         = 0x0202
@@ -301,8 +320,14 @@ const (
 	KEY_SET_VALUE    = 0x0002
 	REG_SZ           = 1
 
-	accentDisabled = 0
-	accentAcrylic  = 4 // Win11 实时毛玻璃
+	accentDisabled    = 0
+	accentTransparent = 2 // 透明渐变（Win10 原生全透明）
+	accentBlurBehind  = 3 // 磨砂毛玻璃
+	accentAcrylic     = 4 // Win11 实时毛玻璃
+
+	abmGetState = 0x00000004
+	abmSetState = 0x0000000A
+	absAutoHide = 0x00000001
 )
 
 var HWND_TOPMOST = ^uintptr(0)
@@ -317,6 +342,7 @@ var (
 	modAdvapi32 = syscall.NewLazyDLL("advapi32.dll")
 	modImm32    = syscall.NewLazyDLL("imm32.dll")
 	modWinHTTP  = syscall.NewLazyDLL("winhttp.dll")
+	modNtdll    = syscall.NewLazyDLL("ntdll.dll")
 
 	pRegisterClassExW              = modUser32.NewProc("RegisterClassExW")
 	pCreateWindowExW               = modUser32.NewProc("CreateWindowExW")
@@ -353,6 +379,8 @@ var (
 	pBringWindowToTop              = modUser32.NewProc("BringWindowToTop")
 	pGetCursorPos                  = modUser32.NewProc("GetCursorPos")
 	pFindWindowW                   = modUser32.NewProc("FindWindowW")
+	pFindWindowExW                 = modUser32.NewProc("FindWindowExW")
+	pSetWindowLongPtrW             = modUser32.NewProc("SetWindowLongPtrW")
 	pMessageBoxW                   = modUser32.NewProc("MessageBoxW")
 	pSystemParametersInfoW         = modUser32.NewProc("SystemParametersInfoW")
 	pMonitorFromWindow             = modUser32.NewProc("MonitorFromWindow")
@@ -405,12 +433,18 @@ var (
 	pILCreateFromPathW                 = modShell32.NewProc("ILCreateFromPathW")
 	pILFree                            = modShell32.NewProc("ILFree")
 	pSHCreateShellItemArrayFromIDLists = modShell32.NewProc("SHCreateShellItemArrayFromIDLists")
+	pSHAppBarMessage                   = modShell32.NewProc("SHAppBarMessage")
 
 	pOleInitialize = modOle32.NewProc("OleInitialize")
 	pCoTaskMemFree = modOle32.NewProc("CoTaskMemFree")
 	pDoDragDrop    = modOle32.NewProc("DoDragDrop")
 
 	pCreateMutexW                 = modKernel32.NewProc("CreateMutexW")
+	pCreateFileMappingW           = modKernel32.NewProc("CreateFileMappingW")
+	pMapViewOfFile                = modKernel32.NewProc("MapViewOfFile")
+	pUnmapViewOfFile              = modKernel32.NewProc("UnmapViewOfFile")
+	pCreateEventW                 = modKernel32.NewProc("CreateEventW")
+	pSetEvent                     = modKernel32.NewProc("SetEvent")
 	pFindFirstChangeNotificationW = modKernel32.NewProc("FindFirstChangeNotificationW")
 	pFindNextChangeNotification   = modKernel32.NewProc("FindNextChangeNotification")
 	pWaitForSingleObject          = modKernel32.NewProc("WaitForSingleObject")
@@ -442,6 +476,7 @@ var (
 	pRegDeleteValueW  = modAdvapi32.NewProc("RegDeleteValueW")
 	pRegQueryValueExW = modAdvapi32.NewProc("RegQueryValueExW")
 	pRegCloseKey      = modAdvapi32.NewProc("RegCloseKey")
+	pRtlGetVersion    = modNtdll.NewProc("RtlGetVersion")
 )
 
 // ---------- 小工具 ----------
@@ -819,6 +854,33 @@ func moveLayeredWindow(hwnd uintptr, x, y int32) {
 	}
 	pt := POINT{x, y}
 	pUpdateLayeredWindow.Call(hwnd, 0, uintptr(unsafe.Pointer(&pt)), 0, 0, 0, 0, 0, 0)
+}
+
+const gwlHwndParent = ^uintptr(7) // GWLP_HWNDPARENT (-8)
+
+// desktopIconHost 返回当前承载桌面图标层 (SHELLDLL_DefView) 的顶层宿主窗口（Progman 或 WorkerW）。
+// 以它作为叠放栏 Owner，可在启用 Wallpaper Engine / 元气桌面等动态壁纸时始终稳浮在壁纸上方而不被盖住，
+// 同时依然保持在普通应用窗口下方且兼容 Win+D 显示桌面。
+func desktopIconHost() uintptr {
+	progman, _, _ := pFindWindowW.Call(uintptr(unsafe.Pointer(u16("Progman"))), 0)
+	defCls := uintptr(unsafe.Pointer(u16("SHELLDLL_DefView")))
+	if progman != 0 {
+		if dv, _, _ := pFindWindowExW.Call(progman, 0, defCls, 0); dv != 0 {
+			return progman
+		}
+	}
+	workerCls := uintptr(unsafe.Pointer(u16("WorkerW")))
+	var w uintptr
+	for {
+		w, _, _ = pFindWindowExW.Call(0, w, workerCls, 0)
+		if w == 0 {
+			break
+		}
+		if dv, _, _ := pFindWindowExW.Call(w, 0, defCls, 0); dv != 0 {
+			return w
+		}
+	}
+	return progman
 }
 
 // applyBackdrop 为 WS_EX_LAYERED 窗口配置 Win11 原生毛玻璃或纯透明背景。

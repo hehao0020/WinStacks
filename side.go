@@ -887,8 +887,11 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 				}
 				if paths := collectSelectedPaths(sideItems, sideMulti, fb); len(paths) > 0 {
 					sideMulti = nil
-					recycleMany(paths)
+					recycleManyWithOwner(sideHwnd, paths)
 					refreshAll()
+					if sideVisible {
+						forceForeground(sideHwnd)
+					}
 				}
 			}
 		case VK_ESCAPE:
@@ -1136,8 +1139,11 @@ func sideProc(hwnd, msg, wp, lp uintptr) uintptr {
 			if paths := collectSelectedPaths(sideItems, sideMulti, -1); len(paths) > 0 {
 				sideSelectMode = false
 				sideMulti = nil
-				recycleMany(paths)
+				recycleManyWithOwner(sideHwnd, paths)
 				refreshAll()
+				if sideVisible {
+					forceForeground(sideHwnd)
+				}
 			}
 		} else if h == -9 {
 			commitSideRename()
@@ -1333,8 +1339,11 @@ func sideMultiMenu(paths []string) {
 		}
 	case 4:
 		sideMulti = nil
-		recycleMany(paths)
+		recycleManyWithOwner(sideHwnd, paths)
 		refreshAll()
+		if sideVisible {
+			forceForeground(sideHwnd)
+		}
 	}
 }
 
@@ -1419,8 +1428,11 @@ func sideItemMenu(path string) {
 		hidePopup()
 		shellOpen("explorer.exe", `/select,"`+path+`"`)
 	case 4:
-		recycle(path)
+		recycleWithOwner(sideHwnd, path)
 		refreshAll()
+		if sideVisible {
+			forceForeground(sideHwnd)
+		}
 	}
 }
 

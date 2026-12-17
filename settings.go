@@ -63,8 +63,12 @@ func settingsSize() (int32, int32) {
 	w := sc(512)
 	nTypes := len(cfg.Categories) + 1
 	rows := (nTypes + 1) / 2
-	// 顶栏(50) + 应用文件夹(92) + 文件类型(22+rows*44+6) + 排布外观名称打开双滑块延迟开关(22+36*4+34*2+36+52+58+8) + 底栏(54)
-	h := sc(50) + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(388) + sc(54)
+	// 顶栏(50) + [首次欢迎提示条(44)] + 应用文件夹(92) + 文件类型(22+rows*44+6) + 排布外观名称打开任务栏双滑块延迟开关(424) + 底栏(54)
+	extra := int32(0)
+	if firstRunPending {
+		extra = sc(44)
+	}
+	h := sc(50) + extra + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(424) + sc(54)
 	return w, h
 }
 
@@ -156,7 +160,7 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 1
 	case WM_KEYDOWN:
 		if wp == VK_ESCAPE {
-			hideSettings()
+			handleSettingsClick("close")
 		}
 		return 0
 	case WM_MOUSEMOVE:
@@ -239,6 +243,16 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 func handleSettingsClick(id string) {
 	switch {
 	case id == "close":
+		if firstRunPending {
+			// 新用户未点「开始整理」直接关闭设置：尊重用户选择，暂不自动搬动桌面文件
+			firstRunPending = false
+			cfg.Initialized = true
+			cfg.AutoOrganize = false
+			saveConfig()
+			hideSettings()
+			notify("桌面叠放已就绪", "尚未整理你的桌面。随时可在右下角托盘点「收纳设置…」或「立即整理桌面」开启。")
+			return
+		}
 		hideSettings()
 	case id == "toggle:apps":
 		cfg.OrganizeApps = !cfg.OrganizeApps
@@ -298,6 +312,8 @@ func handleSettingsClick(id string) {
 			saveConfig()
 			renderSettings()
 		}
+	case strings.HasPrefix(id, "taskbar:"):
+		setTaskbarMode(strings.TrimPrefix(id, "taskbar:"))
 	case strings.HasPrefix(id, "delay:"):
 		switch strings.TrimPrefix(id, "delay:") {
 		case "2":
@@ -324,9 +340,18 @@ func handleSettingsClick(id string) {
 			notify("桌面叠放", "当前没有需要放回桌面的未启用项。")
 		}
 	case id == "btn:apply":
+		wasFirst := firstRunPending
+		if wasFirst {
+			firstRunPending = false
+			cfg.Initialized = true
+			cfg.AutoOrganize = true
+		}
 		saveConfig()
 		hideSettings()
 		runCycle(true)
+		if wasFirst && hasPanelItems() {
+			notify("桌面已整理完成", "文件全部安全保存在桌面「"+cfg.ArchiveFolder+"」中，底部叠放栏可随时展开，托盘支持一键撤销还原。")
+		}
 	case id == "btn:update":
 		checkForUpdatesAsync()
 	}
@@ -395,6 +420,15 @@ func renderSettings() {
 	cv.fillRect(pad, sc(47), w-pad, sc(48), colGlassHair)
 
 	y := sc(55)
+	if firstRunPending {
+		// 首次使用防惊吓安全提示条：明确说明不会乱动文件、文件去向与一键撤销能力
+		bx0, by0, bx1, by1 := pad, y, w-pad, y+sc(36)
+		cv.fillRound(float64(bx0), float64(by0), float64(bx1), float64(by1), float64(sc(10)), argb(72, 46, 134, 245))
+		cv.strokeRound(float64(bx0)+0.5, float64(by0)+0.5, float64(bx1)-0.5, float64(by1)-0.5, float64(sc(10)), 1.0, argb(140, 148, 206, 255))
+		tip := "首次使用：选好分类后点右下角「开始整理」· 文件存于桌面「" + cfg.ArchiveFolder + "」，随时可撤销"
+		cv.drawText(tip, bx0+sc(10), by0, bx1-sc(10), by1, fontSmall, colTextWhite, 135, DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS)
+		y += sc(44)
+	}
 
 	// ---------- 2. 应用与文件夹 ----------
 	cv.drawText("应用与文件夹（可选）", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
@@ -492,6 +526,22 @@ func renderSettings() {
 	drawPill(cv, addZone, "click:double", segX+layW+segGap, y, layW, sc(28), "双击打开（单击选中）", isDoubleClickOpen())
 	y += sc(36)
 
+	// 原生任务栏配套（自定义开关：系统默认 / 透明 / 磨砂 / 沉浸隐藏）
+	cv.drawText("任务栏", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	tbModes := []struct{ id, label string }{
+		{"taskbar:off", "系统默认"},
+		{"taskbar:clear", "全透明"},
+		{"taskbar:blur", "磨砂"},
+		{"taskbar:autohide", "沉浸隐藏"},
+	}
+	tbW := (w - pad - segX - segGap*3) / 4
+	curTB := taskbarMode()
+	for i, tm := range tbModes {
+		x0 := segX + int32(i)*(tbW+segGap)
+		drawPill(cv, addZone, tm.id, x0, y, tbW, sc(28), tm.label, "taskbar:"+curTB == tm.id)
+	}
+	y += sc(36)
+
 	// 滑块 1：毛玻璃模糊度 (0% ~ 100%)
 	blurSliderR = drawSliderRow(cv, addZone, "slider:blur", "模糊", pad, segX, w-pad, y, cfg.GlassBlur, activeSlider == "blur")
 	y += sc(34)
@@ -521,7 +571,7 @@ func renderSettings() {
 
 	// 四个实用交互开关/入口
 	hkSub := "按 " + activeHotkeyLabel + " 随时浮出叠放栏"
-	drawToggleCard(cv, addZone, "toggle:autohide", pad, y, cardW, sc(50), "自动贴边收起", "平时收为细光条，滑过浮出", cfg.AutoHide)
+	drawToggleCard(cv, addZone, "toggle:autohide", pad, y, cardW, sc(50), "自动贴边收起", "滑过 0ms 浮出，移开 3 秒收起", cfg.AutoHide)
 	drawToggleCard(cv, addZone, "toggle:hotkey", pad+cardW+gap, y, cardW, sc(50), "快捷键呼出叠放栏", hkSub, cfg.Hotkey)
 	y += sc(58)
 	sSub := "按 " + activeSearchHotkeyLabel + " 跨全部分类秒搜"
@@ -551,7 +601,11 @@ func renderSettings() {
 	}
 	cv.fillRound(float64(applyX), float64(btnY), float64(applyX+applyW), float64(btnY+btnH), float64(sc(9)), bg)
 	cv.strokeRound(float64(applyX)+0.5, float64(btnY)+0.5, float64(applyX+applyW)-0.5, float64(btnY+btnH)-0.5, float64(sc(9)), 1.0, argb(90, 255, 255, 255))
-	cv.drawText("应用并整理", applyX, btnY, applyX+applyW, btnY+btnH, fontLabel, colTextWhite, 90, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+	applyLabel := "应用并整理"
+	if firstRunPending {
+		applyLabel = "开始整理"
+	}
+	cv.drawText(applyLabel, applyX, btnY, applyX+applyW, btnY+btnH, fontLabel, colTextWhite, 90, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
 
 	settingsZones = zones
 	cv.presentLayered(settingsHwnd)

@@ -51,6 +51,7 @@ type Config struct {
 	LabelMode       string              `json:"labelMode"`    // hover(悬停显示) / always(始终显示) / never(不显示)
 	ViewMode        string              `json:"viewMode"`     // grid(图标视图) / list(列表视图)
 	ClickMode       string              `json:"clickMode"`    // single(单击直接打开) / double(单击选中、双击打开)
+	TaskbarMode     string              `json:"taskbarMode"`  // off(默认) / clear(透明) / blur(磨砂) / autohide(沉浸隐藏)
 	AutoHide        bool                `json:"autoHide"`     // 是否开启贴边自动收起
 	Hotkey          bool                `json:"hotkey"`       // 是否开启全局快捷键呼出 (Alt+`)
 	SearchHotkey    *bool               `json:"searchHotkey,omitempty"`
@@ -102,10 +103,11 @@ func defaultConfig() *Config {
 		Theme:         "glass",
 		GlassOpacity:  22,
 		GlassBlur:     45,
-		Layout:        "vertical",
+		Layout:        "horizontal",
 		LabelMode:     "hover",
 		ViewMode:      "grid",
 		ClickMode:     "single",
+		TaskbarMode:   "off",
 		AutoHide:      false,
 		Hotkey:        true,
 		SearchHotkey:  boolPtr(true),
@@ -170,6 +172,7 @@ func loadConfig() bool {
 	if c.ClickMode != "single" && c.ClickMode != "double" {
 		c.ClickMode = "single"
 	}
+	c.TaskbarMode = normalizeTaskbarMode(c.TaskbarMode)
 	if c.SearchHotkey == nil {
 		c.SearchHotkey = boolPtr(true)
 	}

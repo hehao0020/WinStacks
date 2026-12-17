@@ -546,10 +546,19 @@ func hasDisabledItems() bool {
 }
 
 func recycle(path string) {
-	recycleMany([]string{path})
+	recycleManyWithOwner(popupHwnd, []string{path})
+}
+
+func recycleWithOwner(owner uintptr, path string) {
+	recycleManyWithOwner(owner, []string{path})
 }
 
 func recycleMany(paths []string) {
+	recycleManyWithOwner(popupHwnd, paths)
+}
+
+// recycleManyWithOwner 移至回收站并在系统确认弹窗期间保活展开面板/右侧分栏，删完后保留窗口并自动恢复焦点。
+func recycleManyWithOwner(owner uintptr, paths []string) {
 	if len(paths) == 0 {
 		return
 	}
@@ -563,8 +572,17 @@ func recycleMany(paths []string) {
 		return
 	}
 	from = append(from, 0) // 双 0 结尾
-	op := SHFILEOPSTRUCTW{Hwnd: popupHwnd, WFunc: FO_DELETE, PFrom: &from[0], FFlags: FOF_ALLOWUNDO}
+	if owner == 0 {
+		owner = popupHwnd
+	}
+	prevMenu := popupMenuOpen
+	popupMenuOpen = true
+	op := SHFILEOPSTRUCTW{Hwnd: owner, WFunc: FO_DELETE, PFrom: &from[0], FFlags: FOF_ALLOWUNDO}
 	pSHFileOperationW.Call(uintptr(unsafe.Pointer(&op)))
+	if owner != 0 && (popupVisible || sideVisible) {
+		forceForeground(owner)
+	}
+	popupMenuOpen = prevMenu
 }
 
 // ---------- 叠放数据 ----------

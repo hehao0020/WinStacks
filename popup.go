@@ -759,11 +759,16 @@ func popupRefresh() {
 			found = true
 		}
 	}
-	if !found || (!popupStack.Mapped && len(popupStack.Items) == 0) {
+	if !found && (popupStack.Dir == "" || !exists(popupStack.Dir)) {
 		hidePopup()
 		return
 	}
-	popupRawItems = popupStack.Items
+	if found {
+		popupRawItems = popupStack.Items
+	} else {
+		// 删除掉本分类最后一项时保留展开窗口并展示「此文件夹为空」，不突然关窗打断用户
+		popupRawItems = listItems(popupStack.Dir)
+	}
 	rebuildPopupItems()
 	ms := maxScroll()
 	if popupTarget > ms {

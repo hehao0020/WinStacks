@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestOrganizeUndoAndPin(t *testing.T) {
@@ -451,8 +452,26 @@ func TestRenameEditorAndAutoHideKeepAlive(t *testing.T) {
 		t.Fatalf("鼠标移到屏幕中部时应离开保活热区: keep=%+v", keep)
 	}
 
-	// 4. 负数坐标 itoa 校验（多屏左侧副屏虚拟桌面坐标）
+	// 4. 负数坐标 itoa 校验（多屏左侧副屏虚拟桌面坐标）与默认横排 Dock 配置
 	if itoa(-1920) != "-1920" || itoa(0) != "0" || itoa(144) != "144" {
 		t.Fatalf("itoa 格式化异常: %q %q %q", itoa(-1920), itoa(0), itoa(144))
+	}
+	if def := defaultConfig(); def.Layout != "horizontal" || def.TaskbarMode != "off" {
+		t.Fatalf("默认配置异常: Layout=%q TaskbarMode=%q", def.Layout, def.TaskbarMode)
+	}
+	// 5. 原生任务栏模式归一化与 Windows Build 号探测
+	if normalizeTaskbarMode("clear") != "clear" || normalizeTaskbarMode("blur") != "blur" ||
+		normalizeTaskbarMode("autohide") != "autohide" || normalizeTaskbarMode("unknown") != "off" {
+		t.Fatalf("normalizeTaskbarMode 异常")
+	}
+	if winBuildNumber() < 10240 {
+		t.Fatalf("winBuildNumber 探测异常: %d", winBuildNumber())
+	}
+	// 6. 内置 Win11 透明任务栏 TAP DLL 完整性与共享内存结构对齐校验
+	if len(embeddedTapDLL) < 4096 || embeddedTapDLL[0] != 'M' || embeddedTapDLL[1] != 'Z' {
+		t.Fatalf("内置 Win11 TAP DLL 异常: len=%d", len(embeddedTapDLL))
+	}
+	if sz := unsafe.Sizeof(tapSharedCtl{}); sz != tapShmBytes {
+		t.Fatalf("tapSharedCtl 大小不匹配: got %d want %d", sz, tapShmBytes)
 	}
 }

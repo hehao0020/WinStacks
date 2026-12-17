@@ -6,12 +6,12 @@
 
 **把 macOS 的「叠放 + 波浪 Dock + 聚焦搜索」搬进 Windows，后台常驻不到 0.5 MB**
 
-纯 Go + 原生 Win32 API 从零手写 · **零第三方依赖** · 单文件绿色版 `~3.2 MB` · **待机 0% CPU** · 零广告、零静默联网
+纯 Go + 原生 Win32 API 从零手写 · **零第三方依赖** · 单文件绿色版 `~3.4 MB` · **待机 0% CPU** · 零广告、零静默联网
 
 <p>
   <a href="https://github.com/hehao0020/WinStacks/releases/latest"><img src="https://img.shields.io/github/v/release/hehao0020/WinStacks?style=for-the-badge&color=2563EB&label=最新版本" alt="Latest Release"/></a>
   <img src="https://img.shields.io/badge/系统-Windows%2010%20%2F%2011-0078D6?style=for-the-badge" alt="Platform"/>
-  <img src="https://img.shields.io/badge/常驻内存-0.38%20MB-10B981?style=for-the-badge" alt="Idle RAM"/>
+  <img src="https://img.shields.io/badge/常驻内存-0.45%20MB-10B981?style=for-the-badge" alt="Idle RAM"/>
   <img src="https://img.shields.io/badge/Go%201.22%2B-Zero%20Deps-00ADD8?style=for-the-badge" alt="Go Zero Deps"/>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge" alt="MIT License"/></a>
 </p>
@@ -32,7 +32,7 @@
 
 ---
 
-## ✨ 实机界面预览（v1.3.1 最新版）
+## ✨ 实机界面预览（v1.4.0 最新版）
 
 <div align="center">
   <img src="docs/images/dock-preview.png" width="840" alt="WinStacks MacBook 波浪放大 Liquid Glass Dock"/>
@@ -73,9 +73,9 @@
 
 | 对比维度 | 传统桌面整理软件 | **WinStacks（桌面叠放）** |
 | :--- | :--- | :--- |
-| **后台常驻内存** | `150 MB ~ 400 MB+` | **`~0.38 MB`**（任务管理器专用工作集实测） |
+| **后台常驻内存** | `150 MB ~ 400 MB+` | **`~0.45 MB`**（任务管理器专用工作集实测） |
 | **空闲 CPU 占用** | 持续轮询 / 多进程驻留 | **`0% CPU`**（底层文件系统事件按需唤醒） |
-| **程序体积与安装** | `80 MB ~ 300 MB` 安装包 | **单个绿色 `.exe`（`~3.2 MB`），双击即用免安装** |
+| **程序体积与安装** | `80 MB ~ 300 MB` 安装包 | **单个绿色 `.exe`（`~3.4 MB`），双击即用免安装** |
 | **纯净度与隐私** | 常见推广弹窗、强制登录、后台上报 | **100% 本地离线纯净，无广告、无账号、待机零联网** |
 | **文件安全与可逆** | 虚拟桌面/私有数据库，卸载易乱 | **真实分类文件夹 + 撤销上次整理 + 一键解散还原** |
 | **低配办公电脑流畅度** | 模糊特效吃满核显，拖动卡顿闪烁 | **定点加速渲染 + DWM 原子拖动零闪烁，老电脑也丝滑** |
@@ -100,11 +100,13 @@
 ### 3. 🔍 全局秒搜 · 硬盘目录映射 · 0ms 贴边自动收起
 - **全局秒搜（`Alt + Space`）**：类 macOS Spotlight 悬浮搜框，一键跨所有叠放、外部映射文件夹与快捷启动软件按**中文拼音首字母**直达，`Enter` 打开、`Ctrl+Enter` 定位所在文件夹。
 - **映射任意硬盘目录（不搬原文件）**：把「下载」、`D:\工作项目` 等常用目录直接挂到 Dock 作为独立叠放（左下角天蓝圆点标识），原文件路径纹丝不动，点开即时刷新。
-- **丝滑自动贴边收起**：平时缩成屏幕边缘一条极细发光胶囊（零遮挡壁纸），鼠标滑到边缘 **0ms 瞬时浮出**；展开后拥有覆盖 Dock 及周边贴边空隙的**宽裕防误隐热区**，移开超过 1.1 秒才从容收起。
+- **丝滑自动贴边收起**：平时缩成屏幕边缘一条极细发光胶囊（零遮挡壁纸），鼠标滑到边缘 **0ms 瞬时浮出**；展开后拥有覆盖 Dock 及周边贴边空隙的**宽裕防误隐热区**，移开超过 **3 秒**才从容收起。
 - **全屏呼出（`Alt + \``）**：写文档、看网页时按一下立刻把叠放栏浮到最前，拿完文件自动退回桌面底层。
+- **内置 Windows 10 / 11 真透明任务栏配套（自定义开关，单文件零外链）**：在「收纳设置 → 任务栏」或托盘/Dock 右键菜单中一键切换 **`系统默认` / `全透明` / `磨砂` / `沉浸隐藏`**。Win10 走原生透明接口，Win11（22H2 / 23H2 / 24H2 / 25H2）通过内置仅 `17 KB` 原生 XAML 模块彻底去除底板与顶部边线，实现 100% 真全透明或无边框轻磨砂；主进程不加载 XAML 库、待机内存依然低于 `0.5 MB`，切回默认或退出程序时无损还原原生任务栏。
 
 ### 4. 🛡️ 100% 安全可逆 · 低配机稳定加固
 - **智能整理不误伤**：自由勾选 10+ 文件类型，可选开启 **应用与快捷方式（含公用桌面）** 与 **桌面文件夹**；自动跳过 Office 占用中文件、下载临时文件（`.crdownload` / `.part` / `.tmp`），新创建文件默认保留 2 分钟改名保护期。
+- **新用户零惊吓 & 兼容动态壁纸**：首次启动**绝不擅自搬动桌面文件**，先弹出设置页让你勾选分类再点「开始整理」；默认采用直观的底部横排 Dock，并原生兼容 Wallpaper Engine 等动态壁纸防遮挡。
 - **随时后悔**：所有文件真实存放在 `桌面\桌面收纳\`，支持 **撤销上次整理**、**右键解散单个叠放**、**放回未启用项**；配置文件采用原子落盘 + `.bak` 自动容灾备份，并按多显示器拓扑/DPI 独立记忆 Dock 位置。
 - **全版本兼容 & 零静默闪退**：自动适配不同版本 Windows 10/11 API，内置异常自愈保护与 `%APPDATA%\WinStacks\crash.log` 诊断日志；仅在主动点击「检查更新」时通过系统 `winhttp.dll` 轻查新版。
 
@@ -122,7 +124,7 @@ $d="$env:LOCALAPPDATA\WinStacks"; mkdir $d -Force|Out-Null; irm "https://github.
 ### 方式二：手动下载单文件绿色版
 1. 点击顶部或右侧 **[Releases](https://github.com/hehao0020/WinStacks/releases/latest)** 下载最新版 `WinStacks.exe`；
 2. 放到任意固定位置（如 `D:\Tools\WinStacks.exe`），**双击即可运行**（免安装、无需管理员权限）；
-3. 首次运行会自动生成托盘图标、按默认安全规则整理散落文档/表格/PPT/图片（默认不动你的快捷方式和文件夹），并开启当前用户开机自启（托盘可随时关闭）。
+- **首次运行零突袭**：首次运行会先打开「收纳设置」让你确认勾选要收纳的分类，点击 **「开始整理」** 才会开始整理桌面（默认不动你的快捷方式和文件夹），并开启当前用户开机自启（托盘可随时关闭）。
 
 ### 方式三：从源码编译（Go 1.22+）
 零第三方依赖、无需 CGO / GCC，3 秒出包：
@@ -156,7 +158,7 @@ go build -trimpath -ldflags "-H windowsgui -s -w" -o WinStacks.exe .
 
 ---
 
-## 🧠 架构揭秘：为什么后台常驻能压到 `0.38 MB`？
+## 🧠 架构揭秘：为什么后台常驻能压到 `0.45 MB`？
 
 1. **纯 Go + 原生 Win32，零浏览器内核**：所有圆角、高斯毛玻璃、文字微阴影均直接操作内存 32-bit 预乘 Alpha DIB，彻底告别 Electron / WebView2 / Qt 的百兆开销。
 2. **阻断输入法寄生注入**：创窗前调用 `ImmDisableIME(0xFFFFFFFF)`，拦截第三方中文输入法注入 `30 MB+` 模块；内建仅 50 字节 GBK 边界表实现零依赖拼音首字母检索。

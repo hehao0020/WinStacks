@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	appVersion      = "v1.3.1"
+	appVersion      = "v1.4.0"
 	WM_APP_CHANGED  = WM_APP + 1
 	WM_TRAY         = WM_APP + 2
 	WM_APP_SETTINGS = WM_APP + 3
@@ -38,6 +38,7 @@ var (
 	trayIcon                uintptr
 	msgTaskbarCreated       uintptr
 	testMode                bool
+	firstRunPending         bool // 首次使用等待用户在设置页确认再整理，避免无预警搬走桌面文件
 	activeHotkeyLabel       = "Alt + `"
 	activeSearchHotkeyLabel = "Alt + Space"
 )
@@ -52,7 +53,14 @@ func main() {
 	fData := flag.String("data", "", "配置目录（测试用）")
 	fElevateMove := flag.String("elevate-move", "", "内部参数：UAC 提权搬运公用桌面应用")
 	fThumbWorker := flag.Bool("thumb-worker", false, "内部参数：短命缩略图提取进程")
+	fTapAttach := flag.Bool("tap-attach", false, "内部参数：短命 Win11 任务栏透明附着进程")
 	flag.Parse()
+	if *fTapAttach {
+		if flag.NArg() >= 2 {
+			runTapAttachWorker(flag.Arg(0), flag.Arg(1))
+		}
+		return
+	}
 	if *fThumbWorker {
 		runThumbWorker()
 		return
@@ -103,7 +111,9 @@ func main() {
 	cfgPath = filepath.Join(dataDir, "config.json")
 	configOK := loadConfig()
 	firstRun := !cfg.Initialized
-	if configOK {
+	if firstRun && !testMode {
+		firstRunPending = true
+	} else if configOK && firstRun {
 		cfg.Initialized = true
 		saveConfig()
 	}
@@ -124,6 +134,7 @@ func main() {
 	createSearch()
 	trayAdd()
 	syncHotkey()
+	applyTaskbarMode(false)
 
 	if !testMode {
 		if firstRun {
@@ -134,8 +145,9 @@ func main() {
 	}
 	if !configOK {
 		notify("配置文件格式有误", "已临时使用默认规则。可在托盘菜单「编辑分类规则」中修正。")
-	} else if firstRun {
-		notify("桌面叠放已启动", "桌面上的文档、表格、PPT、图片等会自动收纳到「"+cfg.ArchiveFolder+"」，并在桌面右上角以叠放展示。")
+	} else if firstRunPending {
+		// 首次使用不擅自搬动桌面文件：直接弹出可视化设置让用户看清规则并点「开始整理」
+		showSettings()
 	}
 
 	startWatcher(desktopDir)
@@ -143,7 +155,9 @@ func main() {
 		startWatcher(publicDesktopDir)
 	}
 	refreshAll()
-	pSetTimer.Call(mainHwnd, timerOrganize, 800, 0)
+	if !firstRunPending {
+		pSetTimer.Call(mainHwnd, timerOrganize, 800, 0)
+	}
 	pSetTimer.Call(mainHwnd, timerTrimMem, 2500, 0)
 
 	var m MSG
@@ -155,6 +169,7 @@ func main() {
 		pTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
+	cleanupTaskbar()
 	pUnregisterHotKey.Call(mainHwnd, hotkeyID)
 	pUnregisterHotKey.Call(mainHwnd, hotkeySearchID)
 	trayDelete()
@@ -262,7 +277,9 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 	defer recoverCrash("mainProc")
 	switch uint32(msg) {
 	case WM_APP_CHANGED:
-		pSetTimer.Call(hwnd, timerOrganize, 1500, 0) // 防抖：连续变化结束后再整理
+		if !firstRunPending {
+			pSetTimer.Call(hwnd, timerOrganize, 1500, 0) // 防抖：连续变化结束后再整理
+		}
 		return 0
 	case WM_APP_SETTINGS:
 		showSettings()
@@ -292,6 +309,10 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case WM_TIMER:
+		if wp == timerTaskbar {
+			applyTaskbarAccentTick()
+			return 0
+		}
 		pKillTimer.Call(hwnd, wp)
 		switch wp {
 		case timerOrganize, timerRetry:
@@ -317,7 +338,11 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		panelBackdrop = nil
 		updatePanel()
+		if taskbarMode() == "clear" || taskbarMode() == "blur" {
+			applyTaskbarAccentTick()
+		}
 	case WM_DESTROY:
+		cleanupTaskbar()
 		pPostQuitMessage.Call(0)
 		return 0
 	default:
@@ -329,6 +354,7 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 				createPanel()
 			}
 			updatePanel()
+			applyTaskbarMode(false)
 		}
 	}
 	return defProc(hwnd, msg, wp, lp)
@@ -392,6 +418,11 @@ func trayMenu() {
 		{ID: 22, Text: "外观：纯透明（无底框）", Checked: cfg.Theme == "clear"},
 		{ID: 23, Text: "外观：深色通透玻璃", Checked: cfg.Theme == "frosted"},
 		{},
+		{ID: 40, Text: "原生任务栏：系统默认", Checked: taskbarMode() == "off"},
+		{ID: 41, Text: "原生任务栏：全透明", Checked: taskbarMode() == "clear"},
+		{ID: 42, Text: "原生任务栏：磨砂玻璃", Checked: taskbarMode() == "blur"},
+		{ID: 43, Text: "原生任务栏：沉浸隐藏（滑底呼出）", Checked: taskbarMode() == "autohide"},
+		{},
 		{ID: 6, Text: "撤销上次整理", Disabled: len(loadHistory()) == 0},
 	}
 	if len(cfg.Pinned) > 0 {
@@ -445,6 +476,14 @@ func trayMenu() {
 		setTheme("clear")
 	case 23:
 		setTheme("frosted")
+	case 40:
+		setTaskbarMode("off")
+	case 41:
+		setTaskbarMode("clear")
+	case 42:
+		setTaskbarMode("blur")
+	case 43:
+		setTaskbarMode("autohide")
 	case 6:
 		if n, ok := undoLast(); ok {
 			notify("已撤销上次整理", itoa(n)+" 个文件已放回桌面，并会保持原位不再自动收纳。")
@@ -465,6 +504,7 @@ func trayMenu() {
 			applyPopupTheme()
 			applySettingsTheme()
 			syncHotkey()
+			applyTaskbarMode(false)
 			notify("桌面叠放", "规则已重新加载。")
 		} else {
 			notify("配置文件格式有误", "请检查 JSON 格式（逗号、引号）。已临时使用默认规则。")

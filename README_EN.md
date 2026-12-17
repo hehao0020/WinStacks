@@ -6,12 +6,12 @@
 
 **macOS-style Desktop Stacks, Wave Dock & Spotlight Search for Windows 10/11 — under 0.5 MB idle RAM**
 
-Pure Go + native Win32 API · **Zero third-party dependencies** · Single `~3.2 MB` portable `.exe` · **0% idle CPU** · 100% offline & ad-free
+Pure Go + native Win32 API · **Zero third-party dependencies** · Single `~3.4 MB` portable `.exe` · **0% idle CPU** · 100% offline & ad-free
 
 <p>
   <a href="https://github.com/hehao0020/WinStacks/releases/latest"><img src="https://img.shields.io/github/v/release/hehao0020/WinStacks?style=for-the-badge&color=2563EB&label=Latest" alt="Latest Release"/></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=for-the-badge" alt="Platform"/>
-  <img src="https://img.shields.io/badge/Idle%20RAM-0.38%20MB-10B981?style=for-the-badge" alt="Idle RAM"/>
+  <img src="https://img.shields.io/badge/Idle%20RAM-0.45%20MB-10B981?style=for-the-badge" alt="Idle RAM"/>
   <img src="https://img.shields.io/badge/Go%201.22%2B-Zero%20Deps-00ADD8?style=for-the-badge" alt="Go Zero Deps"/>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge" alt="MIT License"/></a>
 </p>
@@ -32,7 +32,7 @@ Pure Go + native Win32 API · **Zero third-party dependencies** · Single `~3.2 
 
 ---
 
-## ✨ Previews (v1.3.1)
+## ✨ Previews (v1.4.0)
 
 <div align="center">
   <img src="docs/images/dock-preview.png" width="840" alt="Apple Liquid Glass Wave Dock"/>
@@ -69,14 +69,16 @@ Pure Go + native Win32 API · **Zero third-party dependencies** · Single `~3.2 
 
 ## 🎯 Highlights
 
-- **Ultra-Low Footprint (`~0.38 MB` idle private working set, `0%` idle CPU)**
+- **Ultra-Low Footprint (`~0.45 MB` idle private working set, `0%` idle CPU)**
   - Pure Go + native Win32 APIs, zero third-party packages, no Electron or WebView2.
   - Blocks third-party IME DLL injection (`ImmDisableIME`) and isolates heavy Shell COM thumbnail extraction (`IShellItemImageFactory`) inside short-lived worker processes (`-thumb-worker`), keeping the resident process at ~26 core system DLLs.
   - Event-driven filesystem watcher (`FindFirstChangeNotificationW`) with zero polling.
 - **Apple Liquid Glass UI, MacBook Wave Dock & Flicker-Free Drag**
   - Custom 3-pass Gaussian Liquid Glass renderer with stepless `0%–100%` Blur & Opacity sliders, fixed-point fast rendering (silky smooth on older office PCs), and **3-mode labels** (hover glass tooltip pill / always / hidden).
   - **Authentic MacBook Wave Magnification & Launch Bounce**: Smooth C² cosine-bell scaling (`1.54×`), tactile press micro-squish, 2-hop launch bounce + `Launching…` pill, async non-blocking `ShellExecuteW`, and atomic DWM layered dragging (`UpdateLayeredWindow`) with zero flicker.
-  - **0ms Instant Auto-Hide**: Cached expanded backdrop + generous keep-alive hover zone spanning the Dock and screen edge, with a calm 1.1s hide grace period.
+  - **0ms Instant Auto-Hide & Live Wallpaper Safe**: Cached expanded backdrop + generous keep-alive hover zone spanning the Dock and screen edge with a calm **3-second** hide delay; binds natively to the active desktop icon host (`SHELLDLL_DefView`) so it stays visible above Wallpaper Engine.
+  - **Built-in Windows 10 / 11 Transparent Taskbar Companion (Zero Extra Downloads)**: Switch anytime in Settings, Dock menu, or Tray between **Default / Full Clear / Frosted Blur / Immersive Auto-Hide**. Supports both Windows 10 and Windows 11 (22H2–25H2) via an embedded 17 KB pure-C XAML TAP spawned through a 40ms worker (`-tap-attach`), keeping the resident process XAML-free (`< 0.5 MB` RAM) and cleanly restoring the native taskbar on switch-off or exit.
+  - **Safe First-Run Onboarding**: Never silently moves desktop files on first launch — opens the visual Settings window first so new users pick categories before clicking **Start Organizing**.
 - **Side-by-Side Folder Drawer, Multi-Select, Space Preview & Extension-Safe Inline Rename**
   - Click any folder to expand it in a matched Liquid Glass side drawer while keeping the left list intact; toggle **Grid / List View** in one click; choose **Single-click** or **Double-click** open mode in Settings.
   - **Desktop-Style Multi-Select & `Ctrl+C` File Copy**: Rubber-band marquee selection, one-handed **`☑ Select`** mode, `Ctrl+Click`, `Ctrl+A`, native `CF_HDROP` file copy (paste/upload directly into GitHub or chat apps), multi-file `IShellItemArray` drag-out, and drag-in archiving.

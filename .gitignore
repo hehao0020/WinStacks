@@ -1,6 +1,8 @@
 # Compiled binaries & logs
 *.exe
 *.dll
+!tap/winstacks_tap.dll
+*.def
 *.log
 *.tmp
 
