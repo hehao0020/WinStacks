@@ -1281,6 +1281,11 @@ func panelMenu(hit slotHit) {
 		menuItem{ID: 41, Text: "任务栏：全透明", Checked: taskbarMode() == "clear"},
 		menuItem{ID: 42, Text: "任务栏：磨砂玻璃", Checked: taskbarMode() == "blur"},
 		menuItem{ID: 43, Text: "任务栏：沉浸隐藏（滑底呼出）", Checked: taskbarMode() == "autohide"},
+	)
+	if hasWinWallCompanion() {
+		items = append(items, menuItem{ID: 45, Text: "动态壁纸（WinWall 联动）…"})
+	}
+	items = append(items,
 		menuItem{},
 		menuItem{ID: 3, Text: "叠放栏回到默认位置"},
 		menuItem{ID: 4, Text: "隐藏叠放栏（可在托盘重新打开）"},
@@ -1361,6 +1366,8 @@ func panelMenu(hit slotHit) {
 		setTaskbarMode("blur")
 	case 43:
 		setTaskbarMode("autohide")
+	case 45:
+		openWinWallCompanion()
 	case 3:
 		cfg.PanelPosSet = false
 		if cfg.DisplayPos != nil {

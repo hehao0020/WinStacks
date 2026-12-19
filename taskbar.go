@@ -485,3 +485,41 @@ func cleanupTaskbar() {
 		taskbarAutoHideManaged = false
 	}
 }
+
+// ---------- 可选 WinWall 动态壁纸联动（零依赖、未安装时完全隐藏） ----------
+
+func winWallCompanionPath() string {
+	if local := os.Getenv("LOCALAPPDATA"); local != "" {
+		p := filepath.Join(local, "WinWall", "WinWall.exe")
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		p := filepath.Join(filepath.Dir(exe), "WinWall.exe")
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+func hasWinWallCompanion() bool {
+	if h, _, _ := pFindWindowW.Call(uintptr(unsafe.Pointer(u16("WinWallMain"))), 0); h != 0 {
+		return true
+	}
+	return winWallCompanionPath() != ""
+}
+
+func openWinWallCompanion() {
+	if h, _, _ := pFindWindowW.Call(uintptr(unsafe.Pointer(u16("WinWallMain"))), 0); h != 0 {
+		msg, _, _ := pRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(u16("WinWall.ShowUI"))))
+		if msg != 0 {
+			pPostMessageW.Call(h, msg, 0, 0)
+			return
+		}
+	}
+	if p := winWallCompanionPath(); p != "" {
+		shellOpen(p, "")
+	}
+}

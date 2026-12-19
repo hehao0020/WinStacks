@@ -6,6 +6,7 @@ on:
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,7 +15,7 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - name: Checkout
+      - name: Checkout source
         uses: actions/checkout@v4
 
       - name: Setup Go
@@ -22,24 +23,41 @@ jobs:
         with:
           go-version: '1.22'
 
-      - name: Run Tests
-        run: go test -v ./...
+      - name: Run unit tests
+        run: go test -count=1 -v ./...
 
-      - name: Build WinStacks.exe
+      - name: Build portable WinStacks.exe
         run: go build -trimpath -ldflags "-H windowsgui -s -w" -o WinStacks.exe .
 
-      - name: Generate SHA256
+      - name: Build Inno Setup installer (WinStacks-Setup.exe)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
-          $hash = (Get-FileHash WinStacks.exe -Algorithm SHA256).Hash
-          "$hash  WinStacks.exe" | Out-File -Encoding ascii WinStacks.exe.sha256
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          & $iscc "/DMyAppVersion=$ver" "installer\winstacks.iss"
 
-      - name: Create GitHub Release
+      - name: Generate SHA256 checksums
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $files = @("WinStacks.exe")
+          if (Test-Path "dist\WinStacks-Setup.exe") { $files += "dist\WinStacks-Setup.exe" }
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            "$h  $(Split-Path $f -Leaf)"
+          }
+          $lines | Out-File -FilePath "SHA256SUMS.txt" -Encoding ascii
+
+      - name: Upload release assets
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
           files: |
             WinStacks.exe
-            WinStacks.exe.sha256
+            dist/WinStacks-Setup.exe
+            SHA256SUMS.txt
+          generate_release_notes: true

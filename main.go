@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	appVersion      = "v1.4.0"
+	appVersion      = "v1.4.1"
 	WM_APP_CHANGED  = WM_APP + 1
 	WM_TRAY         = WM_APP + 2
 	WM_APP_SETTINGS = WM_APP + 3
@@ -425,6 +425,9 @@ func trayMenu() {
 		{},
 		{ID: 6, Text: "撤销上次整理", Disabled: len(loadHistory()) == 0},
 	}
+	if hasWinWallCompanion() {
+		items = append(items, menuItem{ID: 45, Text: "动态壁纸（WinWall 联动）…"})
+	}
 	if len(cfg.Pinned) > 0 {
 		items = append(items, menuItem{ID: 11, Text: "收纳桌面上保留的文件"})
 	}
@@ -484,6 +487,8 @@ func trayMenu() {
 		setTaskbarMode("blur")
 	case 43:
 		setTaskbarMode("autohide")
+	case 45:
+		openWinWallCompanion()
 	case 6:
 		if n, ok := undoLast(); ok {
 			notify("已撤销上次整理", itoa(n)+" 个文件已放回桌面，并会保持原位不再自动收纳。")
