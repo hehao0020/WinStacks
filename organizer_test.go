@@ -474,4 +474,53 @@ func TestRenameEditorAndAutoHideKeepAlive(t *testing.T) {
 	if sz := unsafe.Sizeof(tapSharedCtl{}); sz != tapShmBytes {
 		t.Fatalf("tapSharedCtl 大小不匹配: got %d want %d", sz, tapShmBytes)
 	}
+	// 7. Dock 待办提醒优先级、递增弹跳高度与完成停止校验
+	cfg = defaultConfig()
+	p := `C:\Users\demo\report.docx`
+	setQuickTodo(p, 1)
+	it := getTodo(p)
+	if it == nil || it.Priority != 1 || it.Done {
+		t.Fatalf("setQuickTodo 异常: %+v", it)
+	}
+	if f0 := todoEscalationFactor(it, time.Unix(it.AddedAt, 0)); f0 >= 0.7 {
+		t.Fatalf("初始递增倍率异常: %v", f0)
+	}
+	if f1 := todoEscalationFactor(it, time.Unix(it.AddedAt+3600, 0)); f1 != 1.80 {
+		t.Fatalf("超时递增应封顶于临界上限 1.80: %v", f1)
+	}
+	if s1 := todoSizeFactor(it, time.Unix(it.AddedAt+3600, 0)); s1 != 1.35 {
+		t.Fatalf("金币尺寸递增应封顶于临界上限 1.35: %v", s1)
+	}
+	if normalizeTodoStyle("unknown") != "coin" || normalizeTodoStyle("vine") != "vine" || normalizeTodoStyle("coin") != "coin" {
+		t.Fatalf("normalizeTodoStyle 异常")
+	}
+	// 验证单个待办项可独立二选一设置样式
+	setQuickTodoStyle(p, "vine")
+	if itemTodoStyle(getTodo(p)) != "vine" {
+		t.Fatalf("setQuickTodoStyle(vine) 未生效")
+	}
+	setQuickTodoStyle(p, "coin")
+	if itemTodoStyle(getTodo(p)) != "coin" {
+		t.Fatalf("setQuickTodoStyle(coin) 未生效")
+	}
+	toggleQuickTodoDone(p)
+	if b := todoBounceOffset(p, time.Now()); b != 0 {
+		t.Fatalf("已完成待办不应再弹跳: %v", b)
+	}
+	if todoMaxBouncePx("high") <= todoMaxBouncePx("medium") || todoMaxBouncePx("medium") <= todoMaxBouncePx("low") {
+		t.Fatalf("弹跳高度三档递增异常")
+	}
+	if normalizeTodoBounceHeight("super") != "high" {
+		t.Fatalf("旧配置 super 应兼容映射到 high")
+	}
+	// 验证待办区稳定排在快捷应用区之前，便于分隔线切出「叠放 | 待办 | 快捷应用」
+	quickItems = []StackItem{
+		{Path: `C:\Users\demo\app1.lnk`, Name: "app1"},
+		{Path: p, Name: "report.docx"},
+		{Path: `C:\Users\demo\app2.lnk`, Name: "app2"},
+	}
+	sortQuickTodosFirst()
+	if todoQuickCount() != 1 || quickItems[0].Path != p {
+		t.Fatalf("sortQuickTodosFirst 分区异常: count=%d first=%q", todoQuickCount(), quickItems[0].Path)
+	}
 }

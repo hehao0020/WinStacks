@@ -1376,6 +1376,9 @@ func sideItemMenu(path string) {
 	items = append(items,
 		menuItem{},
 		menuItem{ID: 5, Text: pinText},
+		menuItem{ID: 21, Text: "设为待办提醒：优先级 1（最急，红标 1 弹跳）"},
+		menuItem{ID: 22, Text: "设为待办提醒：优先级 2（重要，橙标 2 弹跳）"},
+		menuItem{ID: 23, Text: "设为待办提醒：优先级 3（一般，蓝标 3 弹跳）"},
 		menuItem{ID: 9, Text: "复制完整路径"},
 		menuItem{ID: 10, Text: "重命名"},
 		menuItem{ID: 2, Text: "在资源管理器中定位"},
@@ -1424,6 +1427,14 @@ func sideItemMenu(path string) {
 			addQuickLaunch(path)
 			notify("已固定到叠放栏", "「"+displayNameFor(baseName(path))+"」已添加到常用快捷区，单击即可直达启动。")
 		}
+	case 21, 22, 23:
+		prio := int(cmd - 20)
+		if !pinned {
+			addQuickLaunch(path)
+		}
+		setQuickTodo(path, prio)
+		updatePanel()
+		notify("已设为待办提醒", fmt.Sprintf("「%s」已固定到 Dock 并以优先级 %d 弹跳提醒。", displayNameFor(baseName(path)), prio))
 	case 2:
 		hidePopup()
 		shellOpen("explorer.exe", `/select,"`+path+`"`)

@@ -41,36 +41,40 @@ type SavedPos struct {
 }
 
 type Config struct {
-	Help            string              `json:"_说明"`
-	AutoOrganize    bool                `json:"autoOrganize"`
-	ShowPanel       bool                `json:"showPanel"`
-	Theme           string              `json:"theme"`        // glass(毛玻璃) / clear(纯透明无框) / frosted(深色磨砂)
-	GlassOpacity    int                 `json:"glassOpacity"` // 玻璃浓度 0~100（无级调节，0=最通透，100=最厚实）
-	GlassBlur       int                 `json:"glassBlur"`    // 毛玻璃模糊度 0~100（无级调节，0=无虚化，100=深度柔焦模糊）
-	Layout          string              `json:"layout"`       // vertical(竖排) / horizontal(横排)
-	LabelMode       string              `json:"labelMode"`    // hover(悬停显示) / always(始终显示) / never(不显示)
-	ViewMode        string              `json:"viewMode"`     // grid(图标视图) / list(列表视图)
-	ClickMode       string              `json:"clickMode"`    // single(单击直接打开) / double(单击选中、双击打开)
-	TaskbarMode     string              `json:"taskbarMode"`  // off(默认) / clear(透明) / blur(磨砂) / autohide(沉浸隐藏)
-	AutoHide        bool                `json:"autoHide"`     // 是否开启贴边自动收起
-	Hotkey          bool                `json:"hotkey"`       // 是否开启全局快捷键呼出 (Alt+`)
-	SearchHotkey    *bool               `json:"searchHotkey,omitempty"`
-	SortMode        string              `json:"sortMode"` // time(按时间) / name(按名称)
-	Notify          bool                `json:"notify"`
-	DelaySeconds    int                 `json:"delaySeconds"`
-	ArchiveFolder   string              `json:"archiveFolder"`
-	OrganizeApps    bool                `json:"organizeApps"`    // 是否收纳桌面应用快捷方式(.lnk/.url，含公用桌面)
-	OrganizeFolders bool                `json:"organizeFolders"` // 是否收纳桌面普通文件夹
-	OrganizeOther   bool                `json:"organizeOther"`   // 是否收纳未匹配的其余散落文件(含无后缀文件)
-	PanelPosSet     bool                `json:"panelPosSet"`
-	PanelX          int32               `json:"panelX"`
-	PanelY          int32               `json:"panelY"`
-	DisplayPos      map[string]SavedPos `json:"displayPos,omitempty"` // 按显示器拓扑与分辨率自动记忆的 Dock 位置
-	Initialized     bool                `json:"initialized"`
-	Categories      []Category          `json:"categories"`
-	Pinned          []string            `json:"pinned"`
-	QuickLaunch     []string            `json:"quickLaunch,omitempty"` // 拖入/固定在叠放栏上的常用软件/文件快捷启动路径
-	MappedDirs      []string            `json:"mappedDirs,omitempty"`  // 映射到叠放栏的硬盘任意目录（不搬动原文件）
+	Help             string               `json:"_说明"`
+	AutoOrganize     bool                 `json:"autoOrganize"`
+	ShowPanel        bool                 `json:"showPanel"`
+	Theme            string               `json:"theme"`        // glass(毛玻璃) / clear(纯透明无框) / frosted(深色磨砂)
+	GlassOpacity     int                  `json:"glassOpacity"` // 玻璃浓度 0~100（无级调节，0=最通透，100=最厚实）
+	GlassBlur        int                  `json:"glassBlur"`    // 毛玻璃模糊度 0~100（无级调节，0=无虚化，100=深度柔焦模糊）
+	Layout           string               `json:"layout"`       // vertical(竖排) / horizontal(横排)
+	LabelMode        string               `json:"labelMode"`    // hover(悬停显示) / always(始终显示) / never(不显示)
+	ViewMode         string               `json:"viewMode"`     // grid(图标视图) / list(列表视图)
+	ClickMode        string               `json:"clickMode"`    // single(单击直接打开) / double(单击选中、双击打开)
+	TaskbarMode      string               `json:"taskbarMode"`  // off(默认) / clear(透明) / blur(磨砂) / autohide(沉浸隐藏)
+	AutoHide         bool                 `json:"autoHide"`     // 是否开启贴边自动收起
+	Hotkey           bool                 `json:"hotkey"`       // 是否开启全局快捷键呼出 (Alt+`)
+	SearchHotkey     *bool                `json:"searchHotkey,omitempty"`
+	SortMode         string               `json:"sortMode"` // time(按时间) / name(按名称)
+	Notify           bool                 `json:"notify"`
+	DelaySeconds     int                  `json:"delaySeconds"`
+	ArchiveFolder    string               `json:"archiveFolder"`
+	OrganizeApps     bool                 `json:"organizeApps"`    // 是否收纳桌面应用快捷方式(.lnk/.url，含公用桌面)
+	OrganizeFolders  bool                 `json:"organizeFolders"` // 是否收纳桌面普通文件夹
+	OrganizeOther    bool                 `json:"organizeOther"`   // 是否收纳未匹配的其余散落文件(含无后缀文件)
+	PanelPosSet      bool                 `json:"panelPosSet"`
+	PanelX           int32                `json:"panelX"`
+	PanelY           int32                `json:"panelY"`
+	DisplayPos       map[string]SavedPos  `json:"displayPos,omitempty"` // 按显示器拓扑与分辨率自动记忆的 Dock 位置
+	Initialized      bool                 `json:"initialized"`
+	Categories       []Category           `json:"categories"`
+	Pinned           []string             `json:"pinned"`
+	QuickLaunch      []string             `json:"quickLaunch,omitempty"`      // 拖入/固定在叠放栏上的常用软件/文件快捷启动路径
+	MappedDirs       []string             `json:"mappedDirs,omitempty"`       // 映射到叠放栏的硬盘任意目录（不搬动原文件）
+	Todos            map[string]*TodoItem `json:"todos,omitempty"`            // Dock 待办提醒状态（key=小写路径）
+	TodoStyle        string               `json:"todoStyle,omitempty"`        // 待办提醒风格：coin(顶砖金币) / vine(攀天藤) / classic(经典)
+	TodoBounceHeight string               `json:"todoBounceHeight,omitempty"` // 待办弹跳高度：low / medium / high
+	TodoEscalate     *bool                `json:"todoEscalate,omitempty"`     // 未完成是否越弹越高（有临界上限）
 }
 
 const configHelp = "推荐直接使用右键菜单里的「收纳设置…」可视化勾选。layout 可选 vertical(竖排) / horizontal(横排)；" +
@@ -98,24 +102,27 @@ func builtinCategories() []Category {
 
 func defaultConfig() *Config {
 	return &Config{
-		AutoOrganize:  true,
-		ShowPanel:     true,
-		Theme:         "glass",
-		GlassOpacity:  22,
-		GlassBlur:     45,
-		Layout:        "horizontal",
-		LabelMode:     "hover",
-		ViewMode:      "grid",
-		ClickMode:     "single",
-		TaskbarMode:   "off",
-		AutoHide:      false,
-		Hotkey:        true,
-		SearchHotkey:  boolPtr(true),
-		SortMode:      "time",
-		Notify:        true,
-		DelaySeconds:  5,
-		ArchiveFolder: "桌面收纳",
-		Categories:    builtinCategories(),
+		AutoOrganize:     true,
+		ShowPanel:        true,
+		Theme:            "glass",
+		GlassOpacity:     22,
+		GlassBlur:        45,
+		Layout:           "horizontal",
+		LabelMode:        "hover",
+		ViewMode:         "grid",
+		ClickMode:        "single",
+		TaskbarMode:      "off",
+		TodoStyle:        "both",
+		TodoBounceHeight: "medium",
+		TodoEscalate:     boolPtr(true),
+		AutoHide:         false,
+		Hotkey:           true,
+		SearchHotkey:     boolPtr(true),
+		SortMode:         "time",
+		Notify:           true,
+		DelaySeconds:     5,
+		ArchiveFolder:    "桌面收纳",
+		Categories:       builtinCategories(),
 	}
 }
 
@@ -173,6 +180,11 @@ func loadConfig() bool {
 		c.ClickMode = "single"
 	}
 	c.TaskbarMode = normalizeTaskbarMode(c.TaskbarMode)
+	c.TodoStyle = normalizeTodoStyle(c.TodoStyle)
+	c.TodoBounceHeight = normalizeTodoBounceHeight(c.TodoBounceHeight)
+	if c.TodoEscalate == nil {
+		c.TodoEscalate = boolPtr(true)
+	}
 	if c.SearchHotkey == nil {
 		c.SearchHotkey = boolPtr(true)
 	}

@@ -68,7 +68,7 @@ func settingsSize() (int32, int32) {
 	if firstRunPending {
 		extra = sc(44)
 	}
-	h := sc(50) + extra + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(424) + sc(54)
+	h := sc(50) + extra + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(496) + sc(54)
 	return w, h
 }
 
@@ -314,6 +314,13 @@ func handleSettingsClick(id string) {
 		}
 	case strings.HasPrefix(id, "taskbar:"):
 		setTaskbarMode(strings.TrimPrefix(id, "taskbar:"))
+	case strings.HasPrefix(id, "todos:"):
+		setTodoStyle(strings.TrimPrefix(id, "todos:"))
+	case strings.HasPrefix(id, "todoh:"):
+		setTodoBounceHeight(strings.TrimPrefix(id, "todoh:"))
+		updatePanel()
+	case id == "toggle:todoesc":
+		setTodoEscalate(!todoGlobalEscalate())
 	case strings.HasPrefix(id, "delay:"):
 		switch strings.TrimPrefix(id, "delay:") {
 		case "2":
@@ -540,6 +547,37 @@ func renderSettings() {
 		x0 := segX + int32(i)*(tbW+segGap)
 		drawPill(cv, addZone, tm.id, x0, y, tbW, sc(28), tm.label, "taskbar:"+curTB == tm.id)
 	}
+	y += sc(36)
+
+	// 新建待办默认提醒风格（二选一：撞方块蹦金币 / 攀天藤；每个待办也可在右键菜单里单独切换）
+	cv.drawText("提醒", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	todoStyles := []struct{ id, label string }{
+		{"todos:coin", "撞方块蹦金币"},
+		{"todos:vine", "攀天藤"},
+	}
+	tsW := (w - pad - segX - segGap) / 2
+	curTS := todoStyleMode()
+	for i, ts := range todoStyles {
+		x0 := segX + int32(i)*(tsW+segGap)
+		drawPill(cv, addZone, ts.id, x0, y, tsW, sc(28), ts.label, "todos:"+curTS == ts.id)
+	}
+	y += sc(36)
+
+	// 待办弹跳高度（三档：低 / 中 / 高 + 自动调高开关，含临界上限）
+	cv.drawText("待办", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	todoHs := []struct{ id, label string }{
+		{"todoh:low", "低"},
+		{"todoh:medium", "中"},
+		{"todoh:high", "高"},
+	}
+	escW := sc(80)
+	thW := (w - pad - segX - escW - segGap*3) / 3
+	curTH := todoBounceHeightMode()
+	for i, th := range todoHs {
+		x0 := segX + int32(i)*(thW+segGap)
+		drawPill(cv, addZone, th.id, x0, y, thW, sc(28), th.label, "todoh:"+curTH == th.id)
+	}
+	drawPill(cv, addZone, "toggle:todoesc", w-pad-escW, y, escW, sc(28), "自动调高", todoGlobalEscalate())
 	y += sc(36)
 
 	// 滑块 1：毛玻璃模糊度 (0% ~ 100%)

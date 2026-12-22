@@ -2,6 +2,21 @@
 
 All notable changes to **WinStacks** will be documented in this file.
 
+## [v1.5.0] - 2026-12-22
+
+### ✨ Major Features
+- **3-Zone Dock (`Stacks | Todos | QuickLaunch`)**: Added a dedicated, auto-sorted Todo zone separated by crisp hairline dividers on the Dock so urgent tasks never get buried among apps.
+- **Playful Mario-Style Todo Reminders (Per-Item Choice)**:
+  - **Question Block & Coin Pop (`撞方块蹦金币`)**: Classic bright-yellow bold-outlined `?` block matching icon width with clear air gap; icon jumps up to bump the block, block bounces independently, and a 3D flipping priority coin (`1` / `2` / `3`) pops out overhead.
+  - **Beanstalk Vine (`攀天藤`)**: Slim emerald-green vine with grass tuft base, alternating pointed leaves, calyx cup, and twinkling sparkles that grows taller and slightly thicker over time.
+  - **3 Height Presets (`低` / `中` / `高`) + Auto-Escalation (`自动调高`)** with strict safe caps (`1.80×` bounce height, `1.35×` coin size).
+- **Zero-Idle-RAM Screenshot Tool (`Ctrl + Shift + A` / fallback `Win + Alt + A`)**:
+  - Precomputed dimmed backdrop + offscreen DIBSection + dirty-rectangle `BitBlt` for smooth 60fps capture on high-DPI/multi-monitor screens.
+  - Full selection **move** and **8-way edge/corner resize**, inline annotations (**Rect / Arrow / Pen / Undo `Ctrl+Z`**), **Save PNG to Desktop**, and **Copy (`CF_DIB`)** straight to clipboard for instant pasting.
+
+### 🐛 Fixes
+- **Fixed Crash on Low-Spec PCs When Launching Two Apps Quickly**: Replaced concurrent unsynchronized `ShellExecuteW` goroutines with a dedicated `LockOSThread` + STA COM (`CoInitializeEx`) serial launch queue, 400ms duplicate-click debounce, and `runtime.KeepAlive` on UTF-16 pointers.
+
 ## [v1.3.0] - 2026-12-15
 
 ### ✨ Major Features

@@ -31,9 +31,8 @@ type dockItemPos struct {
 }
 
 type dockFrame struct {
-	gx0, gy0, gx1, gy1 float64 // 动态伸缩的玻璃底座矩形（在窗口坐标系内）
-	sepPos             float64 // 叠放区与快捷区的分隔线位置
-	hasSep             bool
+	gx0, gy0, gx1, gy1 float64   // 动态伸缩的玻璃底座矩形（在窗口坐标系内）
+	sepPositions       []float64 // 叠放区 | 待办区 | 快捷应用区 的分隔线位置（0~2 条）
 	items              []dockItemPos
 }
 
@@ -116,10 +115,22 @@ func pItemH() int32 {
 func pPad() int32 { return sc(8) }
 func pSep() int32 { return sc(14) }
 func pHeadroom() int32 {
+	h := int32(46)
 	if labelMode() == "hover" {
-		return sc(68) // 横排悬停模式预留透明跃出+悬浮气泡空间，完整文件名绝不裁切
+		h = 68 // 横排悬停模式预留透明跃出+悬浮气泡空间，完整文件名绝不裁切
 	}
-	return sc(46) // 横排上方透明跃出空间（兼顾放大跃出与启动弹跳提示气泡）
+	if hasActiveTodoBounce() {
+		extra := int32(todoMaxBouncePx(todoBounceHeightMode()) * 1.80)
+		if hasTodoStyleActive("coin") {
+			extra += 68 // 预留清晰间距(16) + 大问号方块(20~22) + 最高临界金币(27) 空间
+		} else if extra < 104 {
+			extra = 104 // 预留正上方青玉盘旋攀天藤生长与摇曳空间
+		}
+		if extra > h-12 {
+			h = extra + 18
+		}
+	}
+	return sc(int(h))
 }
 func pSideBuf() int32 { return sc(46) } // 沿主轴两端透明伸展余量（窗口不动，玻璃居中伸展零抖动）
 func pVertPop() int32 { return sc(26) } // 竖排左右透明跃出余量
@@ -129,11 +140,18 @@ func totalPanelCount() int { return len(visible) + len(quickItems) }
 
 // baseDockDims 返回静止状态（所有图标 scale=1.0）下玻璃底座自身的逻辑宽高。
 func baseDockDims() (int32, int32) {
-	n := int32(totalPanelCount())
-	sep := int32(0)
-	if len(visible) > 0 && len(quickItems) > 0 {
-		sep = pSep()
+	nv := len(visible)
+	nt := todoQuickCount()
+	na := len(quickItems) - nt
+	sepCount := int32(0)
+	if nv > 0 && (nt > 0 || na > 0) {
+		sepCount++
 	}
+	if nt > 0 && na > 0 {
+		sepCount++
+	}
+	n := int32(nv + nt + na)
+	sep := sepCount * pSep()
 	if isHorizontal() {
 		return pPad()*2 + n*pItemW() + sep, pPad()*2 + pItemH()
 	}
@@ -264,16 +282,16 @@ func baseItemCenters() []float64 {
 	n := totalPanelCount()
 	out := make([]float64, n)
 	nv := len(visible)
-	hasSep := nv > 0 && len(quickItems) > 0
-	sep := float64(0)
-	if hasSep {
-		sep = float64(pSep())
-	}
+	nt := todoQuickCount()
+	na := len(quickItems) - nt
+	sep1 := nv > 0 && (nt > 0 || na > 0)
+	sep2 := nt > 0 && na > 0
+	sep := float64(pSep())
 	if isHorizontal() {
 		slot := float64(pItemW())
 		cur := float64(pSideBuf()+pPad()) + slot*0.5
 		for i := 0; i < n; i++ {
-			if hasSep && i == nv {
+			if (sep1 && i == nv) || (sep2 && i == nv+nt) {
 				cur += sep
 			}
 			out[i] = cur
@@ -283,7 +301,7 @@ func baseItemCenters() []float64 {
 		slot := float64(pItemH())
 		cur := float64(pSideBuf()+pPad()) + slot*0.5
 		for i := 0; i < n; i++ {
-			if hasSep && i == nv {
+			if (sep1 && i == nv) || (sep2 && i == nv+nt) {
 				cur += sep
 			}
 			out[i] = cur
@@ -298,18 +316,29 @@ func computeDockFrame() dockFrame {
 	ensurePanelScales()
 	n := len(panelScales)
 	nv := len(visible)
-	hasSep := nv > 0 && len(quickItems) > 0
-	sep := float64(0)
-	if hasSep {
-		sep = float64(pSep())
+	nt := todoQuickCount()
+	na := len(quickItems) - nt
+	sep1 := nv > 0 && (nt > 0 || na > 0)
+	sep2 := nt > 0 && na > 0
+	sepCount := 0
+	if sep1 {
+		sepCount++
 	}
+	if sep2 {
+		sepCount++
+	}
+	sep := float64(pSep())
+	totalSep := float64(sepCount) * sep
 	w, h := panelExpandedSize()
-	f := dockFrame{hasSep: hasSep, items: make([]dockItemPos, n)}
+	f := dockFrame{
+		sepPositions: make([]float64, 0, sepCount),
+		items:        make([]dockItemPos, n),
+	}
 
 	if isHorizontal() {
 		baseSlot := float64(pItemW())
 		push := float64(sc(38)) // 图标放大时自然推开邻居的宽度系数，绝不互相挤压
-		total := float64(pPad()*2) + sep
+		total := float64(pPad()*2) + totalSep
 		for i := 0; i < n; i++ {
 			sp := baseSlot + (panelScales[i]-1.0)*push
 			f.items[i].span = sp
@@ -319,9 +348,9 @@ func computeDockFrame() dockFrame {
 		// 夹在固定窗口宽度内防越界
 		maxW := float64(w - sc(4))
 		if total > maxW {
-			denom := total - float64(pPad()*2) - sep
+			denom := total - float64(pPad()*2) - totalSep
 			if denom > 1 {
-				ratio := math.Max(0.1, (maxW-float64(pPad()*2)-sep)/denom)
+				ratio := math.Max(0.1, (maxW-float64(pPad()*2)-totalSep)/denom)
 				total = maxW
 				for i := range f.items {
 					f.items[i].span *= ratio
@@ -335,8 +364,8 @@ func computeDockFrame() dockFrame {
 
 		cur := f.gx0 + float64(pPad())
 		for i := 0; i < n; i++ {
-			if hasSep && i == nv {
-				f.sepPos = cur + sep*0.5
+			if (sep1 && i == nv) || (sep2 && i == nv+nt) {
+				f.sepPositions = append(f.sepPositions, cur+sep*0.5)
 				cur += sep
 			}
 			f.items[i].cx = cur + f.items[i].span*0.5
@@ -346,7 +375,7 @@ func computeDockFrame() dockFrame {
 	} else {
 		baseSlot := float64(pItemH())
 		push := float64(sc(28))
-		total := float64(pPad()*2) + sep
+		total := float64(pPad()*2) + totalSep
 		for i := 0; i < n; i++ {
 			sp := baseSlot + (panelScales[i]-1.0)*push
 			f.items[i].span = sp
@@ -355,9 +384,9 @@ func computeDockFrame() dockFrame {
 		}
 		maxH := float64(h - sc(4))
 		if total > maxH {
-			denom := total - float64(pPad()*2) - sep
+			denom := total - float64(pPad()*2) - totalSep
 			if denom > 1 {
-				ratio := math.Max(0.1, (maxH-float64(pPad()*2)-sep)/denom)
+				ratio := math.Max(0.1, (maxH-float64(pPad()*2)-totalSep)/denom)
 				total = maxH
 				for i := range f.items {
 					f.items[i].span *= ratio
@@ -371,8 +400,8 @@ func computeDockFrame() dockFrame {
 
 		cur := f.gy0 + float64(pPad())
 		for i := 0; i < n; i++ {
-			if hasSep && i == nv {
-				f.sepPos = cur + sep*0.5
+			if (sep1 && i == nv) || (sep2 && i == nv+nt) {
+				f.sepPositions = append(f.sepPositions, cur+sep*0.5)
 				cur += sep
 			}
 			f.items[i].cx = (f.gx0 + f.gx1) * 0.5
@@ -655,6 +684,10 @@ func stepPanelAnim() bool {
 			moving = true
 		}
 	}
+	// 有未完成的待办文件时保持弹跳提醒动画（全部完成或无待办时自动停机，0% CPU）
+	if !panelDragging && !panelCollapsed && quickReorderIdx < 0 && hasActiveTodoBounce() {
+		moving = true
+	}
 	return moving
 }
 
@@ -801,6 +834,7 @@ func updatePanel() {
 	}
 	ensurePanelScales()
 	requestPanelThumbs()
+	syncTodoTimer()
 	renderPanel()
 	if cfg.AutoHide && !panelCollapsed {
 		startAutoHideWatch()
@@ -1233,8 +1267,30 @@ func panelMenu(hit slotHit) {
 		if isHorizontal() {
 			prevLabel, nextLabel = "向左移动", "向右移动"
 		}
+		td := getTodo(it.Path)
+		doneText := "标记待办已完成 ✓"
+		if td != nil && td.Done {
+			doneText = "恢复待办提醒（继续弹跳）"
+		}
 		items = append(items,
 			menuItem{ID: 31, Text: "打开「" + it.Name + "」"},
+			menuItem{},
+			menuItem{ID: 51, Text: "待办提醒：优先级 1（最急，红标 1）", Checked: td != nil && !td.Done && td.Priority == 1},
+			menuItem{ID: 52, Text: "待办提醒：优先级 2（重要，橙标 2）", Checked: td != nil && !td.Done && td.Priority == 2},
+			menuItem{ID: 53, Text: "待办提醒：优先级 3（一般，蓝标 3）", Checked: td != nil && !td.Done && td.Priority == 3},
+		)
+		if td != nil && td.Priority > 0 {
+			st := itemTodoStyle(td)
+			items = append(items,
+				menuItem{ID: 57, Text: "提醒样式：撞方块蹦金币", Checked: st == "coin"},
+				menuItem{ID: 58, Text: "提醒样式：攀天藤", Checked: st == "vine"},
+				menuItem{ID: 54, Text: doneText},
+				menuItem{ID: 55, Text: "此项未完成越弹越高", Checked: isTodoEscalateOn(td)},
+				menuItem{ID: 56, Text: "取消待办标记"},
+			)
+		}
+		items = append(items,
+			menuItem{},
 			menuItem{ID: 32, Text: prevLabel, Disabled: hit.index == 0},
 			menuItem{ID: 33, Text: nextLabel, Disabled: hit.index == len(quickItems)-1},
 			menuItem{ID: 34, Text: "从快捷栏移除"},
@@ -1242,6 +1298,7 @@ func panelMenu(hit slotHit) {
 		)
 	}
 	items = append(items,
+		menuItem{ID: 60, Text: "屏幕截图（" + activeShotHotkeyLabel + "）"},
 		menuItem{ID: 24, Text: "全局秒搜（" + activeSearchHotkeyLabel + "）"},
 		menuItem{ID: 25, Text: "映射硬盘文件夹到叠放栏…（不搬文件）"},
 		menuItem{ID: 10, Text: "收纳设置…（模糊度/透明度/类型）"},
@@ -1298,6 +1355,29 @@ func panelMenu(hit slotHit) {
 		if targetQuick != "" {
 			shellOpen(targetQuick, "")
 		}
+	case 60:
+		startScreenshot()
+	case 51:
+		setQuickTodo(targetQuick, 1)
+		updatePanel()
+	case 52:
+		setQuickTodo(targetQuick, 2)
+		updatePanel()
+	case 53:
+		setQuickTodo(targetQuick, 3)
+		updatePanel()
+	case 54:
+		toggleQuickTodoDone(targetQuick)
+		updatePanel()
+	case 55:
+		toggleQuickTodoEscalate(targetQuick)
+	case 56:
+		clearQuickTodo(targetQuick)
+		updatePanel()
+	case 57:
+		setQuickTodoStyle(targetQuick, "coin")
+	case 58:
+		setQuickTodoStyle(targetQuick, "vine")
 	case 32:
 		moveQuickLaunch(targetQuick, -1)
 	case 33:
@@ -1472,14 +1552,14 @@ func renderPanel() {
 		panelGlassKey = gk
 	}
 
-	// 2. 分隔线（同时存在叠放与快捷启动软件时）
-	if f.hasSep {
+	// 2. 分隔线（清晰划分：叠放区 | 待办区 | 快捷应用区）
+	for _, pos := range f.sepPositions {
 		if isHorizontal() {
-			sx := int32(math.Round(f.sepPos))
-			cv.fillRect(sx, int32(f.gy0)+sc(14), sx+1, int32(f.gy1)-sc(14), argb(110, 255, 255, 255))
+			sx := int32(math.Round(pos))
+			cv.fillRect(sx, int32(f.gy0)+sc(14), sx+1, int32(f.gy1)-sc(14), argb(115, 255, 255, 255))
 		} else {
-			sy := int32(math.Round(f.sepPos))
-			cv.fillRect(int32(f.gx0)+sc(14), sy, int32(f.gx1)-sc(14), sy+1, argb(110, 255, 255, 255))
+			sy := int32(math.Round(pos))
+			cv.fillRect(int32(f.gx0)+sc(14), sy, int32(f.gx1)-sc(14), sy+1, argb(115, 255, 255, 255))
 		}
 	}
 
@@ -1524,6 +1604,13 @@ func renderPanel() {
 		}
 		cs := baseCS * scVal
 		bounce := launchBounceOffset(i)
+		baseBotOffset := 0.0
+		if i >= nv && i-nv < len(quickItems) && !panelDragging && quickReorderIdx < 0 {
+			if jb := todoIconJumpOffset(quickItems[i-nv].Path, time.Now()); jb > bounce {
+				baseBotOffset = jb - bounce
+				bounce = jb
+			}
+		}
 
 		var iconBotY, cx float64
 		var labelY0, labelY1 int32
@@ -1593,6 +1680,9 @@ func renderPanel() {
 			if isPressed {
 				cv.fillRound(ix, iy, ix+cs, iy+cs, float64(sc(9))*scVal, argb(52, 0, 0, 0))
 			}
+			// 传入图标静止基准顶边 baseIY，确保悬空问号方块保持固定距离不跟图标粘着动！
+			baseIY := iy + baseBotOffset
+			drawTodoBadge(cv, qi.Path, ix, baseIY, cs)
 			if showAlways {
 				half := int32(math.Round(itPos.span * 0.5))
 				cxi := int32(math.Round(cx))

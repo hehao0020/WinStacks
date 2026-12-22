@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -581,15 +583,69 @@ func messageBox(text string) {
 }
 
 // shellOpen 异步启动外部软件或打开文件，彻底避免办公电脑杀软扫描/Office 启动阻塞 UI 主线程造成卡顿。
+type shellOpenReq struct {
+	file   string
+	params string
+}
+
+var (
+	shellOpenCh   = make(chan shellOpenReq, 16)
+	shellOpenOnce sync.Once
+	shellLastMu   sync.Mutex
+	shellLastPath string
+	shellLastTime time.Time
+	pCoInitExSafe = modOle32.NewProc("CoInitializeEx")
+	pCoUninitSafe = modOle32.NewProc("CoUninitialize")
+)
+
+func ensureShellOpenWorker() {
+	shellOpenOnce.Do(func() {
+		go func() {
+			// 绑定固定 OS 线程并以 STA 初始化 COM，避免多线程并发调 ShellExecuteW 在 shell32/ole32 内部崩掉
+			runtime.LockOSThread()
+			defer recoverCrash("shellOpenWorker")
+			pCoInitExSafe.Call(0, 2) // COINIT_APARTMENTTHREADED
+			defer pCoUninitSafe.Call()
+
+			for req := range shellOpenCh {
+				verb := u16("open")
+				fp := u16(req.file)
+				var pp *uint16
+				var pAddr uintptr
+				if req.params != "" {
+					pp = u16(req.params)
+					pAddr = uintptr(unsafe.Pointer(pp))
+				}
+				pShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(fp)), pAddr, 0, SW_SHOWNORMAL)
+				runtime.KeepAlive(verb)
+				runtime.KeepAlive(fp)
+				runtime.KeepAlive(pp)
+			}
+		}()
+	})
+}
+
 func shellOpen(file, params string) {
-	go func(f, p string) {
-		defer recoverCrash("shellOpen")
-		var pp uintptr
-		if p != "" {
-			pp = uintptr(unsafe.Pointer(u16(p)))
-		}
-		pShellExecuteW.Call(0, uintptr(unsafe.Pointer(u16("open"))), uintptr(unsafe.Pointer(u16(f))), pp, 0, SW_SHOWNORMAL)
-	}(file, params)
+	if file == "" {
+		return
+	}
+	// 400ms 内同路径防连点去重，避免低配机启动慢时误连点拉起重复实例
+	shellLastMu.Lock()
+	dup := strings.EqualFold(shellLastPath, file) && params == "" && time.Since(shellLastTime) < 400*time.Millisecond
+	if !dup {
+		shellLastPath = file
+		shellLastTime = time.Now()
+	}
+	shellLastMu.Unlock()
+	if dup {
+		return
+	}
+	ensureShellOpenWorker()
+	select {
+	case shellOpenCh <- shellOpenReq{file: file, params: params}:
+	default:
+		// 队列满时异步丢弃避免阻塞主 UI 线程
+	}
 }
 
 // openWithDialog 呼出 Windows 原生「打开方式」弹窗。

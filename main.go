@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	appVersion      = "v1.4.1"
+	appVersion      = "v1.5.0"
 	WM_APP_CHANGED  = WM_APP + 1
 	WM_TRAY         = WM_APP + 2
 	WM_APP_SETTINGS = WM_APP + 3
@@ -172,6 +172,7 @@ func main() {
 	cleanupTaskbar()
 	pUnregisterHotKey.Call(mainHwnd, hotkeyID)
 	pUnregisterHotKey.Call(mainHwnd, hotkeySearchID)
+	pUnregisterHotKey.Call(mainHwnd, hotkeyShotID)
 	trayDelete()
 }
 
@@ -197,6 +198,7 @@ func syncHotkey() {
 			activeSearchHotkeyLabel = "Win + Alt + S"
 		}
 	}
+	syncShotHotkey()
 }
 
 func getSmIconSize() int32 {
@@ -306,6 +308,8 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 			toggleRaisePanel()
 		} else if wp == hotkeySearchID {
 			toggleSearch()
+		} else if wp == hotkeyShotID {
+			startScreenshot()
 		}
 		return 0
 	case WM_TIMER:
@@ -401,6 +405,7 @@ func trayMenu() {
 	hidePopup()
 	auto := autostartEnabled()
 	items := []menuItem{
+		{ID: 34, Text: "屏幕截图（" + activeShotHotkeyLabel + "）"},
 		{ID: 31, Text: "全局秒搜（" + activeSearchHotkeyLabel + "）"},
 		{ID: 32, Text: "映射硬盘文件夹到叠放栏…"},
 		{ID: 30, Text: "收纳设置…（应用/文件夹/横竖排）"},
@@ -440,6 +445,8 @@ func trayMenu() {
 		menuItem{ID: 10, Text: "退出"},
 	)
 	switch trackMenu(mainHwnd, items) {
+	case 34:
+		startScreenshot()
 	case 31:
 		showSearch()
 	case 32:

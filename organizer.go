@@ -710,6 +710,7 @@ func refreshStacks() {
 		qi = append(qi, it)
 	}
 	quickItems = qi
+	sortQuickTodosFirst()
 	sweepThumbs(valid)
 }
 
