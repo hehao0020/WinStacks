@@ -214,13 +214,8 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 0
 		}
 		if y < sc(48) && hit == "" {
+			// 原生 DWM 丝滑拖动，松手后不做 SW_HIDE/SW_SHOWNORMAL，彻底消除闪屏
 			pSendMessageW.Call(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)
-			// 拖到新位置后重采背后背景，保持真毛玻璃贴合
-			r := windowRect(hwnd)
-			pShowWindow.Call(hwnd, SW_HIDE)
-			settingsBackdrop = captureBackdrop(r.Left, r.Top, r.Right-r.Left, r.Bottom-r.Top)
-			renderSettings()
-			pShowWindow.Call(hwnd, SW_SHOWNORMAL)
 			return 0
 		}
 		return 0

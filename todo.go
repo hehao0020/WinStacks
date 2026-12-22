@@ -231,13 +231,15 @@ func todoGrowthSpeedVal() int {
 }
 
 // todoGrowthFactor 将 0%~100% 滑块无级映射为成长速度倍率：
-// 0% = 0.2×（极慢）, 50% = 1.0×（适中）, 100% = 3.0×（快速长高/变大）。
+// 0% = 0.15×（极慢）, 50% = 1.0×（日常适中）, 100% = 12.0×（高速演示/拍视频肉眼可见飞长）。
 func todoGrowthFactor() float64 {
 	v := float64(todoGrowthSpeedVal()) / 50.0
 	if v <= 1.0 {
-		return 0.2 + 0.8*v
+		return 0.15 + 0.85*v
 	}
-	return 1.0 + 2.0*(v-1.0)
+	// 50% -> 100% 呈平滑加速曲线，100% 达到 12.0×
+	t := v - 1.0
+	return 1.0 + 11.0*t*t
 }
 
 func setTodoGrowthSpeed(v int) {
@@ -259,6 +261,35 @@ func setTodoGrowthSpeed(v int) {
 	if settingsVisible {
 		renderSettings()
 	}
+}
+
+// todoVineMaxPx 返回攀天藤允许生长的最高临界像素（高度=高且自动调高时可达半屏冲天高度，适合演示拍视频）。
+func todoVineMaxPx() float64 {
+	s := float64(sc(100)) / 100.0
+	switch todoBounceHeightMode() {
+	case "low":
+		return 96 * s
+	case "high":
+		return 260 * s
+	default:
+		return 175 * s
+	}
+}
+
+// todoCurrentVineLen 计算当前时刻指定藤蔓待办的实际生长长度。
+func todoCurrentVineLen(it *TodoItem, now time.Time) float64 {
+	s := float64(sc(100)) / 100.0
+	esc := todoEscalationFactor(it, now) // 0.55 ~ 1.80
+	// 归一化到 0..1 进度，让攀天藤从 32px 平滑长到 todoVineMaxPx()（最高 260px！）
+	prog := (esc - 0.55) / (1.80 - 0.55)
+	if prog < 0 {
+		prog = 0
+	} else if prog > 1 {
+		prog = 1
+	}
+	minLen := 32.0 * s
+	maxLen := todoVineMaxPx()
+	return minLen + prog*(maxLen-minLen)
 }
 
 // todoEscalationFactor 计算「随时间渐高」倍率（严格设置临界上限，绝不无限增长造成卡顿）：
@@ -741,16 +772,13 @@ func drawMarioVineTodoVert(cv *Canvas, it *TodoItem, baseIX, baseIY, cs, dir flo
 
 	esc := todoEscalationFactor(it, now)
 	s := float64(sc(100)) / 100.0
-	vineLen := todoMaxBouncePx(todoBounceHeightMode()) * 1.95 * s * esc
-	if vineLen > float64(sc(72)) {
-		vineLen = float64(sc(72))
+	vineLen := todoCurrentVineLen(it, now)
+	if vineLen > float64(sc(220)) {
+		vineLen = float64(sc(220))
 	}
-	if vineLen < float64(sc(28)) {
-		vineLen = float64(sc(28))
-	}
-	baseR := (1.50 + (esc-0.55)*0.64) * s
-	if baseR > 2.30*s {
-		baseR = 2.30 * s
+	baseR := (1.50 + (esc-0.55)*0.88) * s
+	if baseR > 2.60*s {
+		baseR = 2.60 * s
 	}
 
 	stemEdge := argb(255, 15, 68, 35)
@@ -970,20 +998,12 @@ func drawMarioVineTodo(cv *Canvas, it *TodoItem, ix, baseIY, cs float64) {
 
 	esc := todoEscalationFactor(it, now) // 0.55 ~ 1.80
 	s := float64(sc(100)) / 100.0
-	baseLen := todoMaxBouncePx(todoBounceHeightMode()) * 1.95 * s
-	vineLen := baseLen * esc
-	maxAllowed := float64(sc(76))
-	if vineLen > maxAllowed {
-		vineLen = maxAllowed
-	}
-	if vineLen < float64(sc(30)) {
-		vineLen = float64(sc(30))
-	}
+	vineLen := todoCurrentVineLen(it, now)
 
-	// 苗条曲线藤茎：基础 1.5px，随时间微微变粗，封顶 2.3px
-	baseR := (1.50 + (esc-0.55)*0.64) * s
-	if baseR > 2.30*s {
-		baseR = 2.30 * s
+	// 苗条曲线藤茎：基础 1.5px，随时间微微变粗，封顶 2.6px
+	baseR := (1.50 + (esc-0.55)*0.88) * s
+	if baseR > 2.60*s {
+		baseR = 2.60 * s
 	}
 
 	stemEdge := argb(255, 15, 68, 35)
@@ -999,10 +1019,12 @@ func drawMarioVineTodo(cv *Canvas, it *TodoItem, ix, baseIY, cs float64) {
 		steps = 32
 	}
 
-	// 1. 沿茎干左右交替斜伸的透光嫩绿尖叶
-	leafCount := 3
-	if vineLen > float64(sc(50)) {
-		leafCount = 4
+	// 1. 沿茎干左右交替斜伸的透光嫩绿尖叶（藤蔓越长，叶片越多越壮观！）
+	leafCount := int(vineLen / (18.0 * s))
+	if leafCount < 3 {
+		leafCount = 3
+	} else if leafCount > 10 {
+		leafCount = 10
 	}
 	for k := 0; k < leafCount; k++ {
 		t := 0.18 + float64(k)*(0.62/float64(leafCount))

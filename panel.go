@@ -122,10 +122,13 @@ func pHeadroom() int32 {
 	}
 	if hasActiveTodoBounce() {
 		extra := int32(todoMaxBouncePx(todoBounceHeightMode()) * 1.80)
-		if hasTodoStyleActive("coin") {
+		if hasTodoStyleActive("vine") {
+			vineH := int32(todoVineMaxPx()/float64(sc(100))*100.0) + 38
+			if vineH > extra {
+				extra = vineH
+			}
+		} else if hasTodoStyleActive("coin") {
 			extra += 68 // 预留清晰间距(16) + 大问号方块(20~22) + 最高临界金币(27) 空间
-		} else if extra < 104 {
-			extra = 104 // 预留正上方青玉盘旋攀天藤生长与摇曳空间
 		}
 		if extra > h-12 {
 			h = extra + 18
@@ -136,6 +139,9 @@ func pHeadroom() int32 {
 func pSideBuf() int32 { return sc(46) } // 沿主轴两端透明伸展余量（窗口不动，玻璃居中伸展零抖动）
 func pVertPop() int32 { // 竖排左右透明跃出余量（有待办时自动扩大，保证方块/金币/藤蔓绝不裁切）
 	if !isHorizontal() && hasActiveTodoBounce() {
+		if hasTodoStyleActive("vine") {
+			return sc(260)
+		}
 		return sc(108)
 	}
 	return sc(26)
