@@ -230,16 +230,16 @@ func todoGrowthSpeedVal() int {
 	return v
 }
 
-// todoGrowthFactor 将 0%~100% 滑块无级映射为成长速度倍率：
-// 0% = 0.15×（极慢）, 50% = 1.0×（日常适中）, 100% = 12.0×（高速演示/拍视频肉眼可见飞长）。
+// todoGrowthFactor 将 0%~100% 滑块无级映射为超快成长速度倍率：
+// 0% = 0.15×（极慢）, 50% = 2.0×（适中）, 100% = 60.0×（几秒内肉眼可见飞速长满）。
 func todoGrowthFactor() float64 {
 	v := float64(todoGrowthSpeedVal()) / 50.0
 	if v <= 1.0 {
-		return 0.15 + 0.85*v
+		return 0.15 + 1.85*v
 	}
-	// 50% -> 100% 呈平滑加速曲线，100% 达到 12.0×
+	// 50% -> 100% 平滑猛加速曲线，100% 达到 60.0×
 	t := v - 1.0
-	return 1.0 + 11.0*t*t
+	return 2.0 + 58.0*t*t
 }
 
 func setTodoGrowthSpeed(v int) {
