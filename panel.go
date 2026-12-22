@@ -1810,13 +1810,17 @@ func renderPanel() {
 		}
 		drawDockTooltip(cv, launchText, anchorX, topY, w, h)
 	} else if lm == "hover" && panelMouseIn && !panelDragging && quickReorderIdx < 0 && panelHover.index >= 0 {
-		hIdx := panelHover.index
+		hIdx := dockSlotIndex(slots, panelHover.isQuick, panelHover.index)
 		var tipName string
 		extraLift := 0.0
 		if panelHover.isQuick {
 			if panelHover.index < len(quickItems) {
 				tipName = quickItems[panelHover.index].Name
-				hIdx = nv + panelHover.index
+				if isHorizontal() {
+					if td := getTodo(quickItems[panelHover.index].Path); td != nil && td.Priority > 0 {
+						extraLift = float64(sc(42)) // 避开正上方的问号方块/攀天藤，不互相遮挡
+					}
+				}
 			}
 		} else if panelHover.index < len(visible) {
 			st := visible[panelHover.index]
