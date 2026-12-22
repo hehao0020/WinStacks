@@ -76,6 +76,7 @@ type Config struct {
 	TodoPosition     string               `json:"todoPosition,omitempty"`     // 待办区位置：left(最左侧) / center(中间) / right(最右侧)
 	AnimSpeed        string               `json:"animSpeed,omitempty"`        // 动画速度：slow(慢) / normal(中) / fast(快)
 	TodoGrowthSpeed  *int                 `json:"todoGrowthSpeed,omitempty"`  // 待办变大/变长速度 0~100（默认50）
+	TodoGrowSeconds  int                  `json:"todoGrowSeconds,omitempty"`  // 攀天藤快速长满秒数：0=跟随成长滑块，10=10秒冲顶，30=30秒冲顶
 	TodoBounceHeight string               `json:"todoBounceHeight,omitempty"` // 待办弹跳高度：low / medium / high
 	TodoEscalate     *bool                `json:"todoEscalate,omitempty"`     // 未完成是否越弹越高（有临界上限）
 }

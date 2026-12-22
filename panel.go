@@ -38,42 +38,45 @@ type dockFrame struct {
 }
 
 var (
-	panelHwnd       uintptr
-	panelOwnerHwnd  uintptr
-	panelCls        *uint16
-	panelCanvas     *Canvas
-	panelBackdrop   *BackdropSample // 覆盖整个固定外框的 1/4 降采样背景，玻璃伸缩时像素严格对齐零漂移
-	panelBackdropX  int32           // 当前 panelBackdrop 对应的展开窗口坐标与尺寸（自动隐藏收起/滑出时直接复用，0ms 无闪现！）
-	panelBackdropY  int32
-	panelBackdropW  int32
-	panelBackdropH  int32
-	panelHover      = slotHit{index: -1}
-	panelOpen       = -1
-	panelScales     []float64 // 连续平滑放大系数 (1.0 ~ 1.54)
-	panelAnimOn     bool
-	panelMouseIn    bool
-	panelMouseX     float64
-	panelMouseY     float64
-	panelDown       bool
-	panelDragging   bool
-	panelTracking   bool
-	panelCollapsed  bool
-	panelRaised     bool
-	panelMenuOpen   bool
-	panelHideWatch  bool
-	panelLeaveSince time.Time
-	panelPosX       int32
-	panelPosY       int32
-	panelEdgeSide   int // 自动隐藏贴边方向：横排 0=底边 1=顶边；竖排 0=右边 1=左边
-	dragStartCur    POINT
-	dragStartRect   RECT
-	panelDownLocal  POINT
-	panelPressed    = slotHit{index: -1} // 按下瞬间微缩按压反馈
-	panelDownQuick  = -1                 // 按下时命中的快捷启动应用索引
-	quickReorderIdx = -1                 // >=0 表示已进入长按拖动重排模式，当前正在拖动的快捷应用索引
-	quickDragAxis   float64              // 长按拖动中图标跟随鼠标的实时主轴位置
-	quickDragOffset float64              // 按下点到图标中心的偏移量
-	quickReordered  bool                 // 本次按下是否触发了长按重排（避免松手误启动应用）
+	panelHwnd         uintptr
+	panelOwnerHwnd    uintptr
+	panelCls          *uint16
+	panelCanvas       *Canvas
+	panelBackdrop     *BackdropSample // 覆盖整个固定外框的 1/4 降采样背景，玻璃伸缩时像素严格对齐零漂移
+	panelBackdropX    int32           // 当前 panelBackdrop 对应的展开窗口坐标与尺寸（自动隐藏收起/滑出时直接复用，0ms 无闪现！）
+	panelBackdropY    int32
+	panelBackdropW    int32
+	panelBackdropH    int32
+	panelHover        = slotHit{index: -1}
+	panelOpen         = -1
+	panelScales       []float64 // 连续平滑放大系数 (1.0 ~ 1.54)
+	panelAnimOn       bool
+	panelMouseIn      bool
+	panelMouseX       float64
+	panelMouseY       float64
+	panelDown         bool
+	panelDragging     bool
+	panelTracking     bool
+	panelCollapsed    bool
+	panelRaised       bool
+	panelMenuOpen     bool
+	panelHideWatch    bool
+	panelLeaveSince   time.Time
+	panelPosX         int32
+	panelPosY         int32
+	panelPrevHeadroom int32 // 记录上次展开时的透明 headroom，切换高度档位时锚定玻璃底边纹丝不动！
+	panelPrevEH       int32
+	panelPrevEW       int32
+	panelEdgeSide     int // 自动隐藏贴边方向：横排 0=底边 1=顶边；竖排 0=右边 1=左边
+	dragStartCur      POINT
+	dragStartRect     RECT
+	panelDownLocal    POINT
+	panelPressed      = slotHit{index: -1} // 按下瞬间微缩按压反馈
+	panelDownQuick    = -1                 // 按下时命中的快捷启动应用索引
+	quickReorderIdx   = -1                 // >=0 表示已进入长按拖动重排模式，当前正在拖动的快捷应用索引
+	quickDragAxis     float64              // 长按拖动中图标跟随鼠标的实时主轴位置
+	quickDragOffset   float64              // 按下点到图标中心的偏移量
+	quickReordered    bool                 // 本次按下是否触发了长按重排（避免松手误启动应用）
 	// MacBook 风格启动弹跳 + 正在启动状态胶囊反馈（1.25 秒后自动停机，0 后台残留）
 	launchIdx   = -1
 	launchText  string
@@ -713,6 +716,11 @@ func stepPanelAnim() bool {
 	// 有未完成的待办文件时保持弹跳提醒动画（全部完成或无待办时自动停机，0% CPU）
 	if !panelDragging && !panelCollapsed && quickReorderIdx < 0 && hasActiveTodoBounce() {
 		moving = true
+		if hasTodoStyleActive("vine") {
+			syncVineBorder()
+		}
+	} else if vineBorderActive {
+		hideVineBorder()
 	}
 	return moving
 }
@@ -797,6 +805,16 @@ func updatePanel() {
 	var ex, ey int32
 	if sx, sy, ok := loadCurrentDisplayPos(); ok {
 		ex, ey = sx, sy
+		// 若仅因切换待办高度档位导致透明跃出缓冲区大小变化，锚定玻璃底座底边/中心位置纹丝不动！
+		if panelPrevEH > 0 && panelPrevEW > 0 && (panelPrevEH != eh || panelPrevEW != ew) {
+			if isHorizontal() && panelPrevHeadroom > 0 && panelPrevEH != eh {
+				ey += panelPrevEH - eh
+				ex += (panelPrevEW - ew) / 2
+			} else if !isHorizontal() && panelPrevEW != ew {
+				ex += (panelPrevEW - ew) / 2
+			}
+			saveCurrentDisplayPos(ex, ey)
+		}
 	} else {
 		var wa RECT
 		pSystemParametersInfoW.Call(SPI_GETWORKAREA, 0, uintptr(unsafe.Pointer(&wa)), 0)
@@ -811,6 +829,9 @@ func updatePanel() {
 	wa := workAreaAt(ex+ew/2, ey+eh/2)
 	ex = max(wa.Left, min(ex, wa.Right-ew))
 	ey = max(wa.Top, min(ey, wa.Bottom-eh))
+	panelPrevEW, panelPrevEH = ew, eh
+	panelPrevHeadroom = pHeadroom()
+	panelGlassBuf = nil
 
 	w, h := panelSize()
 	x, y := ex, ey
@@ -1347,7 +1368,6 @@ func panelMenu(hit slotHit) {
 		menuItem{ID: 60, Text: "屏幕截图（" + activeShotHotkeyLabel + "）"},
 		menuItem{ID: 24, Text: "全局秒搜（" + activeSearchHotkeyLabel + "）"},
 		menuItem{ID: 25, Text: "映射硬盘文件夹到叠放栏…（不搬文件）"},
-		menuItem{ID: 10, Text: "收纳设置…（模糊度/透明度/类型）"},
 		menuItem{ID: 1, Text: "立即整理桌面"},
 		menuItem{ID: 2, Text: "打开收纳文件夹"},
 	)
@@ -1392,6 +1412,8 @@ func panelMenu(hit slotHit) {
 		menuItem{},
 		menuItem{ID: 3, Text: "叠放栏回到默认位置"},
 		menuItem{ID: 4, Text: "隐藏叠放栏（可在托盘重新打开）"},
+		menuItem{},
+		menuItem{ID: 10, Text: "收纳设置…（模糊度/透明度/类型）"},
 	)
 	panelMenuOpen = true
 	cmd := trackMenu(mainHwnd, items)

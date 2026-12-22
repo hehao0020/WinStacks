@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	appVersion      = "v1.5.4"
+	appVersion      = "v1.5.5"
 	WM_APP_CHANGED  = WM_APP + 1
 	WM_TRAY         = WM_APP + 2
 	WM_APP_SETTINGS = WM_APP + 3
@@ -169,6 +169,7 @@ func main() {
 		pTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
+	hideVineBorder()
 	cleanupTaskbar()
 	pUnregisterHotKey.Call(mainHwnd, hotkeyID)
 	pUnregisterHotKey.Call(mainHwnd, hotkeySearchID)
@@ -348,6 +349,7 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 			applyTaskbarAccentTick()
 		}
 	case WM_DESTROY:
+		hideVineBorder()
 		cleanupTaskbar()
 		pPostQuitMessage.Call(0)
 		return 0

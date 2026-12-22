@@ -292,11 +292,64 @@ func todoCurrentVineLen(it *TodoItem, now time.Time) float64 {
 	return minLen + prog*(maxLen-minLen)
 }
 
+func todoGrowSeconds() int {
+	if cfg == nil {
+		return 0
+	}
+	if cfg.TodoGrowSeconds == 10 || cfg.TodoGrowSeconds == 30 {
+		return cfg.TodoGrowSeconds
+	}
+	return 0
+}
+
+func setTodoGrowSeconds(sec int) {
+	if cfg == nil {
+		return
+	}
+	if sec != 10 && sec != 30 {
+		sec = 0
+	}
+	cfg.TodoGrowSeconds = sec
+	// 重置未完成待办的起始时间，点了立即从头演示冲天 + 绕屏「回」字！
+	nowUnix := time.Now().Unix()
+	if cfg.Todos != nil {
+		for _, it := range cfg.Todos {
+			if it != nil && !it.Done {
+				it.AddedAt = nowUnix
+			}
+		}
+	}
+	saveConfig()
+	syncTodoTimer()
+	if panelHwnd != 0 {
+		updatePanel()
+	}
+	syncVineBorder()
+	if settingsVisible {
+		renderSettings()
+	}
+}
+
 // todoEscalationFactor 计算「随时间渐高」倍率（严格设置临界上限，绝不无限增长造成卡顿）：
-// 开启时从 0.55× 起步，成长速度受「成长」滑块无级调节，上限 1.80×；关闭时固定 1.0×。
+// 开启快速演示（10秒/30秒）时，前 25% 时间直接冲满到 1.80×，随后进入全屏「回」字螺旋攀爬！
 func todoEscalationFactor(it *TodoItem, now time.Time) float64 {
 	if it == nil || !isTodoEscalateOn(it) {
 		return 1.0
+	}
+	if gs := todoGrowSeconds(); gs > 0 {
+		elapsed := float64(now.UnixMilli()-it.AddedAt*1000) / 1000.0
+		if elapsed <= 0 {
+			return 0.55
+		}
+		ramp := float64(gs) * 0.25
+		if ramp < 1.5 {
+			ramp = 1.5
+		}
+		p := elapsed / ramp
+		if p > 1.0 {
+			p = 1.0
+		}
+		return 0.55 + p*(1.80-0.55)
 	}
 	elapsed := float64(now.Unix() - it.AddedAt)
 	if it.AddedAt <= 0 || elapsed <= 0 {
@@ -583,6 +636,7 @@ func setTodoBounceHeight(mode string) {
 		return
 	}
 	cfg.TodoBounceHeight = mode
+	panelGlassBuf = nil
 	saveConfig()
 	syncTodoTimer()
 	if panelHwnd != 0 {
@@ -610,6 +664,7 @@ func syncTodoTimer() {
 	if hasActiveTodoBounce() && !panelCollapsed && !panelDragging && quickReorderIdx < 0 {
 		startPanelAnim()
 	}
+	syncVineBorder()
 }
 
 func todoPriorityColors(prio int, done bool) (fill, rim uint32) {

@@ -69,7 +69,7 @@ func settingsSize() (int32, int32) {
 	if firstRunPending {
 		extra = sc(44)
 	}
-	h := sc(50) + extra + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(650) + sc(54)
+	h := sc(50) + extra + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(684) + sc(54)
 	return w, h
 }
 
@@ -326,6 +326,15 @@ func handleSettingsClick(id string) {
 		setTodoPosition(strings.TrimPrefix(id, "todop:"))
 	case strings.HasPrefix(id, "anim:"):
 		setAnimSpeed(strings.TrimPrefix(id, "anim:"))
+	case strings.HasPrefix(id, "grows:"):
+		switch strings.TrimPrefix(id, "grows:") {
+		case "10":
+			setTodoGrowSeconds(10)
+		case "30":
+			setTodoGrowSeconds(30)
+		default:
+			setTodoGrowSeconds(0)
+		}
 	case strings.HasPrefix(id, "todoh:"):
 		setTodoBounceHeight(strings.TrimPrefix(id, "todoh:"))
 		updatePanel()
@@ -627,6 +636,24 @@ func renderSettings() {
 
 	// 滑块 0：待办变大/变长无级成长速度 (0% ~ 100%)
 	growthSliderR = drawSliderRow(cv, addZone, "slider:growth", "成长", pad, segX, w-pad, y, todoGrowthSpeedVal(), activeSlider == "growth")
+	y += sc(32)
+
+	// 攀天藤快速演示时间（冲顶后自动顺时针绕屏幕螺旋盘成「回」字！）
+	cv.drawText("速生", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	gsModes := []struct {
+		sec   int
+		id    string
+		label string
+	}{
+		{0, "grows:0", "正常"},
+		{10, "grows:10", "10秒绕屏"},
+		{30, "grows:30", "30秒绕屏"},
+	}
+	curGS := todoGrowSeconds()
+	for i, gm := range gsModes {
+		x0 := segX + int32(i)*(segW+segGap)
+		drawPill(cv, addZone, gm.id, x0, y, segW, sc(28), gm.label, curGS == gm.sec)
+	}
 	y += sc(38)
 
 	// ---------- 6. 交互与收纳（打开方式 / 延迟 / 快捷入口） ----------
