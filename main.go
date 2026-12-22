@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	appVersion      = "v1.5.5"
+	appVersion      = "v1.5.6"
 	WM_APP_CHANGED  = WM_APP + 1
 	WM_TRAY         = WM_APP + 2
 	WM_APP_SETTINGS = WM_APP + 3
