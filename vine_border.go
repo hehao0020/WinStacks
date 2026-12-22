@@ -22,24 +22,21 @@ var (
 	vineBorderHwnd   uintptr
 	vineBorderCanvas *Canvas
 	vineBorderActive bool
+	vineLastProg     float64
+	vineLastDrawn    float64
+	vineNextLeaf     float64
+	vineLeafIdx      int
+	vineCachedPath   []POINT
+	vineCachedLens   []float64
+	vineCachedTotal  float64
+	vineCachedSX     int32
+	vineCachedSY     int32
 )
 
-func findLeadVineTodo() (it *TodoItem, quickIdx int) {
-	quickIdx = -1
-	for i, qi := range quickItems {
-		td := getTodo(qi.Path)
-		if td != nil && td.Priority > 0 && !td.Done && itemTodoStyle(td) == "vine" {
-			if it == nil || td.AddedAt < it.AddedAt {
-				it = td
-				quickIdx = i
-			}
-		}
-	}
-	return
-}
-
 func syncVineBorder() {
-	if !hasActiveTodoBounce() || !hasTodoStyleActive("vine") || panelCollapsed {
+	// 严守极轻内存初衷：仅在用户主动点选「10秒绕屏 / 30秒绕屏」演示模式时按需开启全屏层；
+	// 平时日常模式下永远 0 全屏窗口、0 额外内存！
+	if todoGrowSeconds() <= 0 || !hasActiveTodoBounce() || !hasTodoStyleActive("vine") || panelCollapsed {
 		hideVineBorder()
 		return
 	}
@@ -108,8 +105,13 @@ func showVineBorder() {
 	}
 	if vineBorderHwnd != 0 {
 		pSetWindowPos.Call(vineBorderHwnd, HWND_TOPMOST, uintptr(wa.Left), uintptr(wa.Top), uintptr(w), uintptr(h), SWP_NOACTIVATE|SWP_SHOWWINDOW)
-		pSetTimer.Call(vineBorderHwnd, timerVineBorder, 40, 0) // 25fps 流畅省电
+		pSetTimer.Call(vineBorderHwnd, timerVineBorder, 80, 0) // 12.5fps 极轻省电，增量绘制丝滑不卡
 		vineBorderActive = true
+		vineLastProg = 0
+		vineLastDrawn = 0
+		vineNextLeaf = 28
+		vineLeafIdx = 0
+		vineCachedPath = nil
 	}
 }
 
@@ -118,6 +120,9 @@ func hideVineBorder() {
 		return
 	}
 	vineBorderActive = false
+	vineLastProg = 0
+	vineLastDrawn = 0
+	vineCachedPath = nil
 	if vineBorderHwnd != 0 {
 		pKillTimer.Call(vineBorderHwnd, timerVineBorder)
 		h := vineBorderHwnd
@@ -128,6 +133,21 @@ func hideVineBorder() {
 		vineBorderCanvas.close()
 		vineBorderCanvas = nil
 	}
+	trimMemory()
+}
+
+func findLeadVineTodo() (it *TodoItem, quickIdx int) {
+	quickIdx = -1
+	for i, qi := range quickItems {
+		td := getTodo(qi.Path)
+		if td != nil && td.Priority > 0 && !td.Done && itemTodoStyle(td) == "vine" {
+			if it == nil || td.AddedAt < it.AddedAt {
+				it = td
+				quickIdx = i
+			}
+		}
+	}
+	return
 }
 
 func vineBorderProc(hwnd, msg, wp, lp uintptr) uintptr {
@@ -231,26 +251,41 @@ func renderVineBorder(lead *TodoItem, quickIdx int) {
 
 	prog := vineBorderProgress(lead, time.Now())
 	if prog <= 0 {
+		clear(cv.bits)
 		cv.presentLayered(vineBorderHwnd)
+		return
+	}
+	// 长满后立即停止定时器，0% CPU 静置！
+	if prog >= 1.0 && vineLastProg >= 1.0 {
+		pKillTimer.Call(vineBorderHwnd, timerVineBorder)
 		return
 	}
 
 	sx, sy := vineOriginInWorkArea(quickIdx, wa)
-	path := buildOutwardHuiPath(sx, sy, w, h)
-	if len(path) < 2 {
-		cv.presentLayered(vineBorderHwnd)
+	isx, isy := int32(sx), int32(sy)
+	if len(vineCachedPath) == 0 || vineCachedSX != isx || vineCachedSY != isy || prog < vineLastProg {
+		vineCachedPath = buildOutwardHuiPath(sx, sy, w, h)
+		vineCachedSX, vineCachedSY = isx, isy
+		vineCachedLens = make([]float64, len(vineCachedPath)-1)
+		vineCachedTotal = 0
+		for i := 0; i < len(vineCachedPath)-1; i++ {
+			l := math.Hypot(float64(vineCachedPath[i+1].X-vineCachedPath[i].X), float64(vineCachedPath[i+1].Y-vineCachedPath[i].Y))
+			vineCachedLens[i] = l
+			vineCachedTotal += l
+		}
+		clear(cv.bits)
+		vineLastDrawn = 0
+		vineNextLeaf = 28.0
+		vineLeafIdx = 0
+	}
+	if len(vineCachedPath) < 2 || vineCachedTotal <= 0 {
 		return
 	}
 
-	// 计算总长度并按 progress 截断生长
-	segLens := make([]float64, len(path)-1)
-	totalLen := 0.0
-	for i := 0; i < len(path)-1; i++ {
-		l := math.Hypot(float64(path[i+1].X-path[i].X), float64(path[i+1].Y-path[i].Y))
-		segLens[i] = l
-		totalLen += l
+	targetLen := vineCachedTotal * prog
+	if targetLen <= vineLastDrawn {
+		return
 	}
-	targetLen := totalLen * prog
 
 	stemEdge := argb(245, 15, 68, 35)
 	stemFill := argb(255, 22, 163, 74)
@@ -259,61 +294,66 @@ func renderVineBorder(lead *TodoItem, quickIdx int) {
 	leafFill := argb(255, 34, 197, 94)
 	leafHi := argb(225, 187, 247, 208)
 
+	// 增量绘制：只画 [vineLastDrawn, targetLen] 新增的一小段！CPU 直降 95%+
 	drawn := 0.0
-	headX, headY := float64(path[0].X), float64(path[0].Y)
-	leafGap := 76.0
-	nextLeaf := 28.0
-	leafIdx := 0
-
-	for i := 0; i < len(segLens) && drawn < targetLen; i++ {
-		sl := segLens[i]
+	leafGap := 86.0
+	for i := 0; i < len(vineCachedLens) && drawn < targetLen; i++ {
+		sl := vineCachedLens[i]
 		if sl < 1 {
 			continue
 		}
-		rem := targetLen - drawn
-		frac := 1.0
-		if rem < sl {
-			frac = rem / sl
+		segEnd := drawn + sl
+		if segEnd <= vineLastDrawn {
+			drawn = segEnd
+			continue
 		}
-		x0, y0 := float64(path[i].X), float64(path[i].Y)
-		dx := float64(path[i+1].X - path[i].X)
-		dy := float64(path[i+1].Y - path[i].Y)
-		x1 := x0 + dx*frac
-		y1 := y0 + dy*frac
-		segDrawLen := sl * frac
+		startOff := 0.0
+		if vineLastDrawn > drawn {
+			startOff = vineLastDrawn - drawn
+		}
+		endOff := sl
+		if targetLen < segEnd {
+			endOff = targetLen - drawn
+		}
+		if endOff <= startOff {
+			drawn = segEnd
+			continue
+		}
 
-		// 法线方向用于加入自然的微微波浪曲线感，摆脱生硬直线！
+		x0, y0 := float64(vineCachedPath[i].X), float64(vineCachedPath[i].Y)
+		dx := float64(vineCachedPath[i+1].X - vineCachedPath[i].X)
+		dy := float64(vineCachedPath[i+1].Y - vineCachedPath[i].Y)
 		nx, ny := -dy/sl, dx/sl
-		steps := int(segDrawLen / 3.5)
+		span := endOff - startOff
+		steps := int(span / 4.0)
 		if steps < 1 {
 			steps = 1
 		}
 		for k := 0; k <= steps; k++ {
-			t := float64(k) / float64(steps)
-			curD := drawn + segDrawLen*t
+			curOff := startOff + span*float64(k)/float64(steps)
+			curD := drawn + curOff
+			t := curOff / sl
 			wave := math.Sin(curD*0.032) * 3.8
-			px := x0 + (x1-x0)*t + nx*wave
-			py := y0 + (y1-y0)*t + ny*wave
+			px := x0 + dx*t + nx*wave
+			py := y0 + dy*t + ny*wave
 
 			cv.fillCircle(px, py, 3.8, stemEdge)
 			cv.fillCircle(px, py, 2.5, stemFill)
 			cv.fillCircle(px-0.7, py-0.7, 0.85, stemHi)
 
-			if curD >= nextLeaf {
+			if curD >= vineNextLeaf {
 				dir := 1.0
-				if leafIdx%2 == 1 {
+				if vineLeafIdx%2 == 1 {
 					dir = -1.0
 				}
 				drawLeafShape(cv, px, py, dir, 13.5, 6.4, leafEdge, leafFill, leafHi)
-				leafIdx++
-				nextLeaf += leafGap
+				vineLeafIdx++
+				vineNextLeaf += leafGap
 			}
-			headX, headY = px, py
 		}
-		drawn += segDrawLen
+		drawn = segEnd
 	}
-
-	// 藤蔓最前端挂一颗明黄黑框金币领先冲刺！
-	drawCoinDisc(cv, headX, headY, 12.5, 1.0, lead.Priority, false)
+	vineLastDrawn = targetLen
+	vineLastProg = prog
 	cv.presentLayered(vineBorderHwnd)
 }

@@ -140,10 +140,10 @@ func pHeadroom() int32 {
 	return sc(int(h))
 }
 func pSideBuf() int32 { return sc(46) } // 沿主轴两端透明伸展余量（窗口不动，玻璃居中伸展零抖动）
-func pVertPop() int32 { // 竖排左右透明跃出余量（有待办时自动扩大，保证方块/金币/藤蔓绝不裁切）
+func pVertPop() int32 { // 竖排左右透明跃出余量（日常紧凑省内存，仅主动演示绕屏时扩大）
 	if !isHorizontal() && hasActiveTodoBounce() {
-		if hasTodoStyleActive("vine") {
-			return sc(260)
+		if hasTodoStyleActive("vine") && todoGrowSeconds() > 0 {
+			return sc(180)
 		}
 		return sc(108)
 	}

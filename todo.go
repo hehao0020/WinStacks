@@ -263,16 +263,27 @@ func setTodoGrowthSpeed(v int) {
 	}
 }
 
-// todoVineMaxPx 返回攀天藤允许生长的最高临界像素（高度=高且自动调高时可达半屏冲天高度，适合演示拍视频）。
+// todoVineMaxPx 返回攀天藤在 Dock 透明区内允许生长的最高临界像素。
+// 日常极轻模式保持紧凑（不撑大窗口浪费内存）；仅主动开启「速生演示」时拉高到 220px！
 func todoVineMaxPx() float64 {
 	s := float64(sc(100)) / 100.0
+	if todoGrowSeconds() <= 0 {
+		switch todoBounceHeightMode() {
+		case "low":
+			return 44 * s
+		case "high":
+			return 86 * s
+		default:
+			return 64 * s
+		}
+	}
 	switch todoBounceHeightMode() {
 	case "low":
 		return 96 * s
 	case "high":
-		return 260 * s
+		return 220 * s
 	default:
-		return 175 * s
+		return 150 * s
 	}
 }
 
