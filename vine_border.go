@@ -72,13 +72,13 @@ func vineBorderProgress(it *TodoItem, now time.Time) float64 {
 		}
 		return p
 	}
-	// 快速演示模式（10秒 / 30秒）：前 20% 蓄力长出嫩茎，后 80% 由内往外一路螺旋绕满全屏！
+	// 快速演示模式（10秒 / 30秒）：前 12% 蓄力长出嫩茎，后 88% 一路冲顶右拐不断螺旋绕满整个屏幕！
 	elapsed := float64(now.UnixMilli()-it.AddedAt*1000) / 1000.0
-	start := float64(growSec) * 0.20
+	start := float64(growSec) * 0.12
 	if elapsed <= start {
 		return 0
 	}
-	p := (elapsed - start) / (float64(growSec) * 0.80)
+	p := (elapsed - start) / (float64(growSec) * 0.88)
 	if p > 1 {
 		p = 1
 	}
@@ -182,60 +182,31 @@ func vineOriginInWorkArea(quickIdx int, wa RECT) (sx, sy float64) {
 	return
 }
 
-// buildOutwardHuiPath 生成真正从图标头顶 (sx, sy) 出发、「由内往外」顺时针螺旋展开的「回」字路径！
+// buildOutwardHuiPath 生成自适应任意分辨率屏幕的电影感满屏攀天藤路径：
+// 从图标头顶 (sx, sy) 笔直向上冲到屏幕最顶边 → 撞顶右拐 → 沿四边不断拐弯螺旋直至铺满整个屏幕！
 func buildOutwardHuiPath(sx, sy float64, w, h int32) []POINT {
 	fw, fh := float64(w), float64(h)
-	// 从图标头顶直接向上长出一截嫩藤连接到第一圈中心
-	midX := sx
-	midY := sy - 90.0
-	if midY < 80 {
-		midY = fh * 0.45
-	}
+	m := math.Max(12.0, math.Min(fw, fh)*0.015)
+	step := math.Max(34.0, math.Min(fw, fh)*0.055) // 自适应 1080p / 2K / 4K / 带鱼屏
 	pts := []POINT{
-		{int32(sx), int32(sy)},
-		{int32(midX), int32(midY)},
+		{int32(sx), int32(sy)}, // 1. 从图标头顶出发
+		{int32(sx), int32(m)},  // 2. 笔直冲到屏幕最顶边！
 	}
-	// 由内往外 4 圈逐步扩张矩形，直至铺满屏幕边缘（真正的「回」字螺旋）
-	minEdge := 16.0
-	cx, cy := fw*0.5, fh*0.5
-	const rings = 4
-	for r := 1; r <= rings; r++ {
-		t := float64(r) / float64(rings)
-		// 每一圈的上下左右边界由中心 (cx, cy) 均匀向外扩张到屏幕四周边缘
-		hw := 110.0 + (cx-minEdge-110.0)*t
-		hh := 85.0 + (cy-minEdge-85.0)*t
-		if hw < 60 {
-			hw = 60
+	// 3. 撞顶长不出去了 → 立刻往右拐，一直拐一直长，自适应铺满整个屏幕形成真正的满屏「回」字！
+	maxOffX := fw * 0.44
+	maxOffY := fh * 0.44
+	for ring := 0; ; ring++ {
+		off := m + float64(ring)*step
+		if off >= maxOffX || off >= maxOffY {
+			break
 		}
-		if hh < 50 {
-			hh = 50
-		}
-		left := cx - hw
-		right := cx + hw
-		top := cy - hh
-		bot := cy + hh
-
-		if r == 1 {
-			// 第一圈从当前图标正上方平滑连入最内圈顶部，再顺时针展开
-			pts = append(pts,
-				POINT{int32(sx), int32(top)},
-				POINT{int32(right), int32(top)},
-				POINT{int32(right), int32(bot)},
-				POINT{int32(left), int32(bot)},
-				POINT{int32(left), int32(top)},
-			)
-		} else {
-			// 从上一圈左上角向外斜扩到本圈左上角，继续顺时针绕成「回」字
-			pts = append(pts,
-				POINT{int32(left), int32(top)},
-				POINT{int32(right), int32(top)},
-				POINT{int32(right), int32(bot)},
-				POINT{int32(left), int32(bot)},
-			)
-		}
+		pts = append(pts,
+			POINT{int32(fw - off), int32(off)},      // 往右拐到右上角
+			POINT{int32(fw - off), int32(fh - off)}, // 往下拐到右下角
+			POINT{int32(off), int32(fh - off)},      // 往左拐到左下角
+			POINT{int32(off), int32(off + step)},    // 往上拐到内一圈左上角
+		)
 	}
-	// 收尾封回最外圈左上角，构成完整的最外「口」字
-	pts = append(pts, POINT{int32(minEdge), int32(minEdge)})
 	return pts
 }
 

@@ -2,20 +2,14 @@
 
 All notable changes to **WinStacks** will be documented in this file.
 
-## [v1.5.1] - 2026-12-23
+## [v1.6.0] - 2026-12-23
 
-### ✨ Improvements
-- **Stepless Todo Growth Slider (`成长 0%–100%`)**: Added a smooth real-time slider (`0.2×` to `3.0×`) to control how quickly coins grow larger and vines grow taller over time (still capped safely).
-- **Animation Speed Presets (`动画 慢 / 中 / 快`)**: Defaults to crisp `快 (1.65×)` driving Dock magnification damping, Mario block bump rhythm, and vine sway.
-- **Custom Todo Zone Position (`最左侧 / 中间 / 最右侧`)**: Place the separated Todo section anywhere on the Dock with clean hairline dividers (removed extra box border and pill label).
-- **Reorganized Settings Panel**: Cleanly grouped into **外观与排布**, **待办提醒**, and **交互与收纳** with subtle dividers and descriptions.
-- **Left-Click Tray Opens Settings Directly**: Left-click the tray icon for instant Settings access; right-click opens the full menu.
-
-### 🐛 Fixes
-- **Vertical Mode Orientation & Instant Flip**: Mario Question Block/Coin and Beanstalk Vine now expand horizontally toward the screen interior in vertical Dock mode, and flip automatically in real time as you drag between left and right screen edges.
-- **Fixed Quick-Launch Drag Reorder & Drop Index Under Left/Right Todo Layouts**: Unified index lookups via `dockSlotIndex(dockOrderedSlots())` so dragging/reordering never mismatches coordinates.
-- **Fixed Liquid Glass Not Updating Immediately**: Cleared `panelGlassBuf` and forced backdrop recapture when switching themes or adjusting opacity/blur sliders.
-- **Fixed Default `TodoStyle` Config Value**: Corrected default from legacy `"both"` to `"coin"`.
+### ✨ Major Features
+- **Full-Screen Adaptive Spiral Beanstalk (`攀天藤满屏「回」字`)**: Starts directly from the todo icon's top edge, shoots straight up to the top of the screen, turns right on impact, and spirals cleanly across any monitor resolution (1080p / 2K / 4K / ultrawide) until filling the screen with wavy emerald vine, alternating pointed leaves, and a leading gold coin. 100% mouse click-through (`WS_EX_TRANSPARENT`), 0 idle window/RAM when inactive.
+- **Fast Demo Growth Modes (`速生：正常 / 10秒绕屏 / 30秒绕屏`)** & **Stepless Growth Slider (`成长 0%–100%`)**: Up to `12.0×` speed for instant demos/videos, plus **`动画 慢 / 中 / 快`** presets.
+- **Reorganized Settings Panel & Tray UX**: Cleanly grouped into **外观与排布**, **待办提醒**, and **交互与收纳**; left-click tray icon opens Settings directly; **`收纳设置…`** moved to bottom of Dock right-click menu.
+- **Zero-Flicker Settings Drag & Anchored Dock Height Switching**: Removed `SW_HIDE/SW_SHOWNORMAL` flash on Settings drag and anchored Dock glass bottom when switching `低 / 中 / 高`.
+- **Custom Todo Zone Position (`最左侧 / 中间 / 最右侧`)** with Vertical Mode Auto-Flip & Unified Slot Indexing (`slotRect`, hover tooltip, drag reorder, launch bounce).
 
 ## [v1.5.0] - 2026-12-22
 
