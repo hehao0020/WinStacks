@@ -1,6 +1,6 @@
 ; WinStacks (桌面叠放) Inno Setup 6 安装脚本（简体中文向导）
 #ifndef MyAppVersion
-  #define MyAppVersion "1.5.1"
+  #define MyAppVersion "1.5.2"
 #endif
 
 [Setup]

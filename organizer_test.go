@@ -529,6 +529,17 @@ func TestRenameEditorAndAutoHideKeepAlive(t *testing.T) {
 	if tsL != 0 || teL != 1 || len(slL) == 0 || !slL[0].isQuick || slL[0].index != 0 {
 		t.Fatalf("待办区 left 位置异常: ts=%d te=%d", tsL, teL)
 	}
+	// 回归断言：待办区在最左侧时，slotRect(0) 必须精准返回叠放区第 0 项坐标，而非待办区第 0 项
+	visible = []*Stack{{Name: "演示", Dir: `C:\Users\demo\演示`}}
+	slL2, _, _, _ := dockOrderedSlots()
+	sr := slotRect(0)
+	fL := computeDockFrame()
+	wantIdx := dockSlotIndex(slL2, false, 0)
+	wantCX := int32(fL.items[wantIdx].cx)
+	if sr.Left > wantCX || sr.Right < wantCX {
+		t.Fatalf("slotRect(0) 锚定错位: got=[%d,%d] wantCX=%d", sr.Left, sr.Right, wantCX)
+	}
+	visible = nil
 	cfg.TodoPosition = "right"
 	slR, _, tsR, teR := dockOrderedSlots()
 	if teR != len(slR) || tsR != teR-1 {

@@ -259,12 +259,14 @@ func panelGlassRect() RECT {
 	}
 }
 
-func slotRect(i int) RECT {
+func slotRect(stackIdx int) RECT {
 	f := computeDockFrame()
-	if i < 0 || i >= len(f.items) {
+	slots, _, _, _ := dockOrderedSlots()
+	sIdx := dockSlotIndex(slots, false, stackIdx)
+	if sIdx < 0 || sIdx >= len(f.items) {
 		return RECT{}
 	}
-	it := f.items[i]
+	it := f.items[sIdx]
 	if isHorizontal() {
 		half := it.span * 0.5
 		return RECT{int32(it.cx - half), int32(f.gy0), int32(it.cx + half), int32(f.gy1)}
@@ -729,28 +731,28 @@ func triggerStackLaunchFeedback(st *Stack, path string) {
 	if appExts[ext] || ext == ".exe" {
 		verb = "正在启动 "
 	}
+	slots, _, _, _ := dockOrderedSlots()
 	idx := -1
-	nv := len(visible)
 	for j, q := range quickItems {
 		if strings.EqualFold(q.Path, path) {
-			idx = nv + j
+			idx = dockSlotIndex(slots, true, j)
 			break
 		}
 	}
 	if idx < 0 && st != nil {
 		for i, s := range visible {
 			if s == st {
-				idx = i
+				idx = dockSlotIndex(slots, false, i)
 				break
 			}
 		}
 	}
-	if idx < 0 && nv > 0 {
+	if idx < 0 && len(visible) > 0 {
 		// 从全局搜索打开且不在快捷区时，反查所属叠放
 		dir := strings.ToLower(filepath.Dir(path))
 		for i, s := range visible {
 			if strings.HasPrefix(dir, strings.ToLower(s.Dir)) {
-				idx = i
+				idx = dockSlotIndex(slots, false, i)
 				break
 			}
 		}
@@ -1247,7 +1249,8 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 							lowerPanel()
 						}
 						// 立即启动 MacBook 弹跳 +「正在启动…」提示气泡，同时异步启动软件不卡界面！
-						triggerLaunchFeedback(len(visible)+h.index, "正在启动 "+qi.Name+"…")
+						slots, _, _, _ := dockOrderedSlots()
+						triggerLaunchFeedback(dockSlotIndex(slots, true, h.index), "正在启动 "+qi.Name+"…")
 						shellOpen(qi.Path, "")
 					} else if !h.isQuick && h.index < len(visible) {
 						renderPanel()
