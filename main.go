@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	appVersion      = "v1.5.0"
+	appVersion      = "v1.5.1"
 	WM_APP_CHANGED  = WM_APP + 1
 	WM_TRAY         = WM_APP + 2
 	WM_APP_SETTINGS = WM_APP + 3
@@ -330,7 +330,9 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case WM_TRAY:
 		switch uint32(lp & 0xFFFF) {
-		case WM_LBUTTONUP, WM_RBUTTONUP:
+		case WM_LBUTTONUP:
+			showSettings()
+		case WM_RBUTTONUP:
 			trayMenu()
 		}
 		return 0

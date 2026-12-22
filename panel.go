@@ -32,7 +32,8 @@ type dockItemPos struct {
 
 type dockFrame struct {
 	gx0, gy0, gx1, gy1 float64   // 动态伸缩的玻璃底座矩形（在窗口坐标系内）
-	sepPositions       []float64 // 叠放区 | 待办区 | 快捷应用区 的分隔线位置（0~2 条）
+	sepPositions       []float64 // 各分区间的分隔线位置（0~2 条）
+	todoStart, todoEnd int       // 待办区在 items 中的 [start, end) 范围（仅给待办区显示独立高亮框）
 	items              []dockItemPos
 }
 
@@ -133,7 +134,12 @@ func pHeadroom() int32 {
 	return sc(int(h))
 }
 func pSideBuf() int32 { return sc(46) } // 沿主轴两端透明伸展余量（窗口不动，玻璃居中伸展零抖动）
-func pVertPop() int32 { return sc(26) } // 竖排左右透明跃出余量
+func pVertPop() int32 { // 竖排左右透明跃出余量（有待办时自动扩大，保证方块/金币/藤蔓绝不裁切）
+	if !isHorizontal() && hasActiveTodoBounce() {
+		return sc(108)
+	}
+	return sc(26)
+}
 
 func hasPanelItems() bool  { return len(visible) > 0 || len(quickItems) > 0 }
 func totalPanelCount() int { return len(visible) + len(quickItems) }
@@ -279,19 +285,23 @@ func ensurePanelScales() {
 
 // baseItemCenters 返回静止状态下每个图标沿主轴的基准中心坐标（用于连续余弦钟形距离计算）。
 func baseItemCenters() []float64 {
-	n := totalPanelCount()
+	slots, sepBreaks, _, _ := dockOrderedSlots()
+	n := len(slots)
 	out := make([]float64, n)
-	nv := len(visible)
-	nt := todoQuickCount()
-	na := len(quickItems) - nt
-	sep1 := nv > 0 && (nt > 0 || na > 0)
-	sep2 := nt > 0 && na > 0
 	sep := float64(pSep())
+	isBreak := func(idx int) bool {
+		for _, b := range sepBreaks {
+			if b == idx {
+				return true
+			}
+		}
+		return false
+	}
 	if isHorizontal() {
 		slot := float64(pItemW())
 		cur := float64(pSideBuf()+pPad()) + slot*0.5
 		for i := 0; i < n; i++ {
-			if (sep1 && i == nv) || (sep2 && i == nv+nt) {
+			if isBreak(i) {
 				cur += sep
 			}
 			out[i] = cur
@@ -301,7 +311,7 @@ func baseItemCenters() []float64 {
 		slot := float64(pItemH())
 		cur := float64(pSideBuf()+pPad()) + slot*0.5
 		for i := 0; i < n; i++ {
-			if (sep1 && i == nv) || (sep2 && i == nv+nt) {
+			if isBreak(i) {
 				cur += sep
 			}
 			out[i] = cur
@@ -314,24 +324,23 @@ func baseItemCenters() []float64 {
 // computeDockFrame 根据当前连续缩放系数 panelScales 计算居中平滑伸展的流式布局。
 func computeDockFrame() dockFrame {
 	ensurePanelScales()
-	n := len(panelScales)
-	nv := len(visible)
-	nt := todoQuickCount()
-	na := len(quickItems) - nt
-	sep1 := nv > 0 && (nt > 0 || na > 0)
-	sep2 := nt > 0 && na > 0
-	sepCount := 0
-	if sep1 {
-		sepCount++
-	}
-	if sep2 {
-		sepCount++
-	}
+	slots, sepBreaks, todoStart, todoEnd := dockOrderedSlots()
+	n := len(slots)
 	sep := float64(pSep())
-	totalSep := float64(sepCount) * sep
+	totalSep := float64(len(sepBreaks)) * sep
+	isBreak := func(idx int) bool {
+		for _, b := range sepBreaks {
+			if b == idx {
+				return true
+			}
+		}
+		return false
+	}
 	w, h := panelExpandedSize()
 	f := dockFrame{
-		sepPositions: make([]float64, 0, sepCount),
+		sepPositions: make([]float64, 0, len(sepBreaks)),
+		todoStart:    todoStart,
+		todoEnd:      todoEnd,
 		items:        make([]dockItemPos, n),
 	}
 
@@ -364,7 +373,7 @@ func computeDockFrame() dockFrame {
 
 		cur := f.gx0 + float64(pPad())
 		for i := 0; i < n; i++ {
-			if (sep1 && i == nv) || (sep2 && i == nv+nt) {
+			if isBreak(i) {
 				f.sepPositions = append(f.sepPositions, cur+sep*0.5)
 				cur += sep
 			}
@@ -400,7 +409,7 @@ func computeDockFrame() dockFrame {
 
 		cur := f.gy0 + float64(pPad())
 		for i := 0; i < n; i++ {
-			if (sep1 && i == nv) || (sep2 && i == nv+nt) {
+			if isBreak(i) {
 				f.sepPositions = append(f.sepPositions, cur+sep*0.5)
 				cur += sep
 			}
@@ -440,6 +449,7 @@ func applyPanelTheme() {
 	if panelHwnd == 0 {
 		return
 	}
+	panelGlassBuf = nil
 	applyBackdrop(panelHwnd, accentDisabled, 0, false)
 	renderPanel()
 }
@@ -447,9 +457,11 @@ func applyPanelTheme() {
 func setTheme(theme string) {
 	cfg.Theme = theme
 	saveConfig()
+	panelGlassBuf = nil
 	if theme == "clear" {
 		panelBackdrop = nil
-	} else if cfg.GlassBlur > 0 && panelBackdrop == nil {
+	} else {
+		// 每次切回液态玻璃/深色磨砂时强制重采背后壁纸，避免旧/空背景导致需要挪一下才显示
 		recapturePanelBackdrop()
 	}
 	applyPanelTheme()
@@ -468,6 +480,7 @@ func setGlassOpacity(op int) {
 		return
 	}
 	cfg.GlassOpacity = op
+	panelGlassBuf = nil
 	renderPanel()
 	if popupVisible {
 		renderPopup()
@@ -494,6 +507,7 @@ func setGlassBlur(blur int) {
 	}
 	wasZero := cfg.GlassBlur == 0
 	cfg.GlassBlur = blur
+	panelGlassBuf = nil
 	if blur == 0 {
 		panelBackdrop = nil
 	} else if wasZero && cfg.Theme != "clear" && panelBackdrop == nil && !panelCollapsed {
@@ -671,7 +685,11 @@ func stepPanelAnim() bool {
 		if math.Abs(ds) < 0.002 {
 			panelScales[i] = target
 		} else {
-			panelScales[i] += ds * 0.28 // 液态阻尼平滑追踪，滤除手部微抖，丝滑无回弹震荡
+			damp := 0.28 * animSpeedFactor()
+			if damp > 0.62 {
+				damp = 0.62
+			}
+			panelScales[i] += ds * damp // 随动画速度档位丝滑追踪
 			moving = true
 		}
 	}
@@ -848,8 +866,8 @@ func panelHitSlot(x, y int32) slotHit {
 		return slotHit{index: -1}
 	}
 	f := computeDockFrame()
+	slots, _, _, _ := dockOrderedSlots()
 	fx, fy := float64(x), float64(y)
-	nv := len(visible)
 	for i, it := range f.items {
 		var hit bool
 		if isHorizontal() {
@@ -857,30 +875,41 @@ func panelHitSlot(x, y int32) slotHit {
 		} else {
 			hit = fy >= it.cy-it.span*0.5 && fy < it.cy+it.span*0.5 && fx >= f.gx0-float64(sc(22)) && fx <= f.gx1+float64(sc(22))
 		}
-		if hit {
-			if i < nv {
-				return slotHit{isQuick: false, index: i}
-			}
-			return slotHit{isQuick: true, index: i - nv}
+		if hit && i < len(slots) {
+			return slots[i]
 		}
 	}
 	return slotHit{index: -1}
 }
 
-// quickInsertIndex 根据外部拖放落点 (x, y)，计算应插入到快捷启动区的精确位置（支持任意位置插入）。
+// dockSlotIndex 在统一槽位映射中查找指定叠放/快捷项的真实下标（兼容待办区左/中/右任意位置）。
+func dockSlotIndex(slots []slotHit, isQuick bool, idx int) int {
+	for i, sl := range slots {
+		if sl.isQuick == isQuick && sl.index == idx {
+			return i
+		}
+	}
+	return -1
+}
+
+// quickInsertIndex 根据外部拖放落点 (x, y)，计算应插入到快捷启动区的精确位置（兼容待办区左/中/右布局）。
 func quickInsertIndex(x, y int32) int {
 	nq := len(quickItems)
 	if nq == 0 {
 		return 0
 	}
 	f := computeDockFrame()
-	nv := len(visible)
+	slots, _, _, _ := dockOrderedSlots()
 	axis := float64(y)
 	if isHorizontal() {
 		axis = float64(x)
 	}
 	for j := 0; j < nq; j++ {
-		it := f.items[nv+j]
+		sIdx := dockSlotIndex(slots, true, j)
+		if sIdx < 0 || sIdx >= len(f.items) {
+			continue
+		}
+		it := f.items[sIdx]
 		c := it.cy
 		if isHorizontal() {
 			c = it.cx
@@ -1023,9 +1052,9 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 					panelScales[i] = 1.0
 				}
 				f := computeDockFrame()
-				nv := len(visible)
-				if nv+quickReorderIdx < len(f.items) {
-					it := f.items[nv+quickReorderIdx]
+				slots, _, _, _ := dockOrderedSlots()
+				if sIdx := dockSlotIndex(slots, true, quickReorderIdx); sIdx >= 0 && sIdx < len(f.items) {
+					it := f.items[sIdx]
 					if isHorizontal() {
 						quickDragAxis = it.cx
 						quickDragOffset = it.cx - float64(panelDownLocal.X)
@@ -1050,30 +1079,34 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		if quickReorderIdx >= 0 && quickReorderIdx < len(quickItems) {
 			f := computeDockFrame()
-			nv := len(visible)
+			slots, _, _, _ := dockOrderedSlots()
 			nq := len(quickItems)
 			axis := float64(y) + quickDragOffset
 			if isHorizontal() {
 				axis = float64(x) + quickDragOffset
 			}
-			// 限制在快捷启动区可视范围内顺滑跟随
+			// 限制在当前 Dock 可视主轴范围内顺滑跟随（兼容待办区左/中/右布局）
 			firstC, lastC := axis, axis
-			if nq > 0 && nv+nq-1 < len(f.items) {
+			if len(f.items) > 0 {
 				if isHorizontal() {
-					firstC = f.items[nv].cx - float64(sc(18))
-					lastC = f.items[nv+nq-1].cx + float64(sc(18))
+					firstC = f.items[0].cx - float64(sc(18))
+					lastC = f.items[len(f.items)-1].cx + float64(sc(18))
 				} else {
-					firstC = f.items[nv].cy - float64(sc(18))
-					lastC = f.items[nv+nq-1].cy + float64(sc(18))
+					firstC = f.items[0].cy - float64(sc(18))
+					lastC = f.items[len(f.items)-1].cy + float64(sc(18))
 				}
 			}
 			quickDragAxis = math.Max(firstC, math.Min(lastC, axis))
-			// 跨过左右/上下邻居中心即实时丝滑换位
+			// 跨过左右/上下邻居中心即实时丝滑换位（按真实槽位下标查找）
 			curIdx := quickReorderIdx
-			for curIdx > 0 && nv+curIdx-1 < len(f.items) {
-				nc := f.items[nv+curIdx-1].cy
+			for curIdx > 0 {
+				pSlot := dockSlotIndex(slots, true, curIdx-1)
+				if pSlot < 0 || pSlot >= len(f.items) {
+					break
+				}
+				nc := f.items[pSlot].cy
 				if isHorizontal() {
-					nc = f.items[nv+curIdx-1].cx
+					nc = f.items[pSlot].cx
 				}
 				if quickDragAxis < nc+float64(sc(6)) {
 					quickItems[curIdx], quickItems[curIdx-1] = quickItems[curIdx-1], quickItems[curIdx]
@@ -1082,10 +1115,14 @@ func panelProc(hwnd, msg, wp, lp uintptr) uintptr {
 					break
 				}
 			}
-			for curIdx < nq-1 && nv+curIdx+1 < len(f.items) {
-				nc := f.items[nv+curIdx+1].cy
+			for curIdx < nq-1 {
+				nSlot := dockSlotIndex(slots, true, curIdx+1)
+				if nSlot < 0 || nSlot >= len(f.items) {
+					break
+				}
+				nc := f.items[nSlot].cy
 				if isHorizontal() {
-					nc = f.items[nv+curIdx+1].cx
+					nc = f.items[nSlot].cx
 				}
 				if quickDragAxis > nc-float64(sc(6)) {
 					quickItems[curIdx], quickItems[curIdx+1] = quickItems[curIdx+1], quickItems[curIdx]
@@ -1552,7 +1589,7 @@ func renderPanel() {
 		panelGlassKey = gk
 	}
 
-	// 2. 分隔线（清晰划分：叠放区 | 待办区 | 快捷应用区）
+	// 2. 分隔线（简洁留白，不再绘制多余的待办外框与胶囊标签）
 	for _, pos := range f.sepPositions {
 		if isHorizontal() {
 			sx := int32(math.Round(pos))
@@ -1586,29 +1623,46 @@ func renderPanel() {
 		order[j+1] = cur
 	}
 
-	// 3. 逐项绘制（底边锚定+微浮起冲出玻璃顶边 + 全浮点亚像素零抖动！长按拖动重排的图标最后浮在最顶层绘制）
+	// 3. 逐项绘制（按用户自定义待办区位置 left/center/right 的统一槽位顺序渲染）
+	slots, _, _, _ := dockOrderedSlots()
 	lm := labelMode()
 	showAlways := lm == "always"
 	dragItemIdx := -1
 	if quickReorderIdx >= 0 && quickReorderIdx < len(quickItems) {
-		dragItemIdx = nv + quickReorderIdx
+		for sIdx, sl := range slots {
+			if sl.isQuick && sl.index == quickReorderIdx {
+				dragItemIdx = sIdx
+				break
+			}
+		}
 	}
 	for _, i := range order {
+		if i >= len(slots) {
+			continue
+		}
+		sl := slots[i]
 		itPos := f.items[i]
 		scVal := itPos.scale
 		// 按下瞬间微缩 0.91x，给出真实按键触感反馈
 		isPressed := panelDown && !panelDragging && quickReorderIdx < 0 &&
-			((!panelPressed.isQuick && panelPressed.index == i) || (panelPressed.isQuick && nv+panelPressed.index == i))
+			panelPressed.isQuick == sl.isQuick && panelPressed.index == sl.index
 		if isPressed {
 			scVal *= 0.91
 		}
 		cs := baseCS * scVal
 		bounce := launchBounceOffset(i)
 		baseBotOffset := 0.0
-		if i >= nv && i-nv < len(quickItems) && !panelDragging && quickReorderIdx < 0 {
-			if jb := todoIconJumpOffset(quickItems[i-nv].Path, time.Now()); jb > bounce {
-				baseBotOffset = jb - bounce
-				bounce = jb
+		baseXOffset := 0.0
+		if sl.isQuick && sl.index < len(quickItems) && !panelDragging && quickReorderIdx < 0 {
+			if jb := todoIconJumpOffset(quickItems[sl.index].Path, time.Now()); jb > 0 {
+				if isHorizontal() {
+					if jb > bounce {
+						baseBotOffset = jb - bounce
+						bounce = jb
+					}
+				} else {
+					baseXOffset = vertTodoDir() * jb
+				}
 			}
 		}
 
@@ -1626,7 +1680,7 @@ func renderPanel() {
 				iconBotY = f.gy0 + float64(sc(53)) - (scVal-1.0)*float64(sc(10)) - bounce
 			}
 		} else {
-			cx = itPos.cx
+			cx = itPos.cx + baseXOffset
 			if showAlways {
 				iconBotY = itPos.cy + float64(sc(14)) - bounce*0.6
 				labelY0 = int32(math.Round(itPos.cy)) + sc(16)
@@ -1651,10 +1705,10 @@ func renderPanel() {
 			cv.fillCircle(cx, f.gy1-float64(sc(5)), float64(sc(3)), argb(byte(250*pulse), 120, 210, 255))
 		}
 
-		if i < nv {
-			st := visible[i]
+		if !sl.isQuick && sl.index < nv {
+			st := visible[sl.index]
 			// 仅当前已点开的叠放显示柔和选中态指示点（MacBook 风格小亮白圆点！）
-			if i == panelOpen && isHorizontal() {
+			if sl.index == panelOpen && isHorizontal() {
 				cv.fillCircle(cx, f.gy1-float64(sc(5)), float64(sc(2)), argb(235, 255, 255, 255))
 			}
 			drawStackIconAnchored(cv, st, cx, iconBotY, cs, scVal, thumbSz)
@@ -1663,8 +1717,8 @@ func renderPanel() {
 				cxi := int32(math.Round(cx))
 				cv.drawText(st.Name, cxi-half+sc(2), labelY0, cxi+half-sc(2), labelY1, fontLabel, colTextWhite, shadowA, DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 			}
-		} else {
-			qi := &quickItems[i-nv]
+		} else if sl.isQuick && sl.index < len(quickItems) {
+			qi := &quickItems[sl.index]
 			ix := cx - cs*0.5
 			iy := iconBotY - cs
 			if t := getThumbCached(qi, thumbSz); t != nil {
@@ -1680,9 +1734,10 @@ func renderPanel() {
 			if isPressed {
 				cv.fillRound(ix, iy, ix+cs, iy+cs, float64(sc(9))*scVal, argb(52, 0, 0, 0))
 			}
-			// 传入图标静止基准顶边 baseIY，确保悬空问号方块保持固定距离不跟图标粘着动！
+			// 传入图标静止基准左上角 (baseIX, baseIY)，横排方块悬在正上方，竖排方块悬在左/右侧！
+			baseIX := ix - baseXOffset
 			baseIY := iy + baseBotOffset
-			drawTodoBadge(cv, qi.Path, ix, baseIY, cs)
+			drawTodoBadge(cv, qi.Path, baseIX, baseIY, cs)
 			if showAlways {
 				half := int32(math.Round(itPos.span * 0.5))
 				cxi := int32(math.Round(cx))

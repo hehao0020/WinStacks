@@ -2,6 +2,21 @@
 
 All notable changes to **WinStacks** will be documented in this file.
 
+## [v1.5.1] - 2026-12-23
+
+### ✨ Improvements
+- **Stepless Todo Growth Slider (`成长 0%–100%`)**: Added a smooth real-time slider (`0.2×` to `3.0×`) to control how quickly coins grow larger and vines grow taller over time (still capped safely).
+- **Animation Speed Presets (`动画 慢 / 中 / 快`)**: Defaults to crisp `快 (1.65×)` driving Dock magnification damping, Mario block bump rhythm, and vine sway.
+- **Custom Todo Zone Position (`最左侧 / 中间 / 最右侧`)**: Place the separated Todo section anywhere on the Dock with clean hairline dividers (removed extra box border and pill label).
+- **Reorganized Settings Panel**: Cleanly grouped into **外观与排布**, **待办提醒**, and **交互与收纳** with subtle dividers and descriptions.
+- **Left-Click Tray Opens Settings Directly**: Left-click the tray icon for instant Settings access; right-click opens the full menu.
+
+### 🐛 Fixes
+- **Vertical Mode Orientation & Instant Flip**: Mario Question Block/Coin and Beanstalk Vine now expand horizontally toward the screen interior in vertical Dock mode, and flip automatically in real time as you drag between left and right screen edges.
+- **Fixed Quick-Launch Drag Reorder & Drop Index Under Left/Right Todo Layouts**: Unified index lookups via `dockSlotIndex(dockOrderedSlots())` so dragging/reordering never mismatches coordinates.
+- **Fixed Liquid Glass Not Updating Immediately**: Cleared `panelGlassBuf` and forced backdrop recapture when switching themes or adjusting opacity/blur sliders.
+- **Fixed Default `TodoStyle` Config Value**: Corrected default from legacy `"both"` to `"coin"`.
+
 ## [v1.5.0] - 2026-12-22
 
 ### ✨ Major Features

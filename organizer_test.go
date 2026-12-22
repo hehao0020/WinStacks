@@ -523,4 +523,16 @@ func TestRenameEditorAndAutoHideKeepAlive(t *testing.T) {
 	if todoQuickCount() != 1 || quickItems[0].Path != p {
 		t.Fatalf("sortQuickTodosFirst 分区异常: count=%d first=%q", todoQuickCount(), quickItems[0].Path)
 	}
+	// 验证待办区支持 left / center / right 自定义位置且仅待办区返回 [todoStart, todoEnd)
+	cfg.TodoPosition = "left"
+	slL, _, tsL, teL := dockOrderedSlots()
+	if tsL != 0 || teL != 1 || len(slL) == 0 || !slL[0].isQuick || slL[0].index != 0 {
+		t.Fatalf("待办区 left 位置异常: ts=%d te=%d", tsL, teL)
+	}
+	cfg.TodoPosition = "right"
+	slR, _, tsR, teR := dockOrderedSlots()
+	if teR != len(slR) || tsR != teR-1 {
+		t.Fatalf("待办区 right 位置异常: ts=%d te=%d total=%d", tsR, teR, len(slR))
+	}
+	cfg.TodoPosition = "center"
 }

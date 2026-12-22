@@ -72,7 +72,10 @@ type Config struct {
 	QuickLaunch      []string             `json:"quickLaunch,omitempty"`      // 拖入/固定在叠放栏上的常用软件/文件快捷启动路径
 	MappedDirs       []string             `json:"mappedDirs,omitempty"`       // 映射到叠放栏的硬盘任意目录（不搬动原文件）
 	Todos            map[string]*TodoItem `json:"todos,omitempty"`            // Dock 待办提醒状态（key=小写路径）
-	TodoStyle        string               `json:"todoStyle,omitempty"`        // 待办提醒风格：coin(顶砖金币) / vine(攀天藤) / classic(经典)
+	TodoStyle        string               `json:"todoStyle,omitempty"`        // 待办提醒风格：coin(撞方块蹦金币) / vine(攀天藤)
+	TodoPosition     string               `json:"todoPosition,omitempty"`     // 待办区位置：left(最左侧) / center(中间) / right(最右侧)
+	AnimSpeed        string               `json:"animSpeed,omitempty"`        // 动画速度：slow(慢) / normal(中) / fast(快)
+	TodoGrowthSpeed  *int                 `json:"todoGrowthSpeed,omitempty"`  // 待办变大/变长速度 0~100（默认50）
 	TodoBounceHeight string               `json:"todoBounceHeight,omitempty"` // 待办弹跳高度：low / medium / high
 	TodoEscalate     *bool                `json:"todoEscalate,omitempty"`     // 未完成是否越弹越高（有临界上限）
 }
@@ -112,7 +115,9 @@ func defaultConfig() *Config {
 		ViewMode:         "grid",
 		ClickMode:        "single",
 		TaskbarMode:      "off",
-		TodoStyle:        "both",
+		TodoStyle:        "coin",
+		TodoPosition:     "center",
+		AnimSpeed:        "fast",
 		TodoBounceHeight: "medium",
 		TodoEscalate:     boolPtr(true),
 		AutoHide:         false,
@@ -181,6 +186,16 @@ func loadConfig() bool {
 	}
 	c.TaskbarMode = normalizeTaskbarMode(c.TaskbarMode)
 	c.TodoStyle = normalizeTodoStyle(c.TodoStyle)
+	c.TodoPosition = normalizeTodoPosition(c.TodoPosition)
+	c.AnimSpeed = normalizeAnimSpeed(c.AnimSpeed)
+	if c.TodoGrowthSpeed == nil {
+		v := 50
+		c.TodoGrowthSpeed = &v
+	} else if *c.TodoGrowthSpeed < 0 {
+		*c.TodoGrowthSpeed = 0
+	} else if *c.TodoGrowthSpeed > 100 {
+		*c.TodoGrowthSpeed = 100
+	}
 	c.TodoBounceHeight = normalizeTodoBounceHeight(c.TodoBounceHeight)
 	if c.TodoEscalate == nil {
 		c.TodoEscalate = boolPtr(true)

@@ -27,6 +27,126 @@ func normalizeTodoStyle(s string) string {
 	return "coin"
 }
 
+func normalizeAnimSpeed(s string) string {
+	switch s {
+	case "slow", "normal", "fast":
+		return s
+	default:
+		return "fast"
+	}
+}
+
+func animSpeedMode() string {
+	if cfg == nil {
+		return "fast"
+	}
+	return normalizeAnimSpeed(cfg.AnimSpeed)
+}
+
+// animSpeedFactor 返回动画速度倍率（同时作用于 Dock 放大阻尼、撞方块蹦金币、攀天藤摇曳）。
+func animSpeedFactor() float64 {
+	switch animSpeedMode() {
+	case "slow":
+		return 0.72
+	case "normal":
+		return 1.0
+	default: // "fast"
+		return 1.65
+	}
+}
+
+func setAnimSpeed(mode string) {
+	mode = normalizeAnimSpeed(mode)
+	if cfg == nil || animSpeedMode() == mode {
+		return
+	}
+	cfg.AnimSpeed = mode
+	saveConfig()
+	if settingsVisible {
+		renderSettings()
+	}
+}
+
+func normalizeTodoPosition(p string) string {
+	switch p {
+	case "left", "center", "right":
+		return p
+	default:
+		return "center"
+	}
+}
+
+func todoPositionMode() string {
+	if cfg == nil {
+		return "center"
+	}
+	return normalizeTodoPosition(cfg.TodoPosition)
+}
+
+func setTodoPosition(pos string) {
+	pos = normalizeTodoPosition(pos)
+	if cfg == nil || todoPositionMode() == pos {
+		return
+	}
+	cfg.TodoPosition = pos
+	saveConfig()
+	if panelHwnd != 0 {
+		updatePanel()
+	}
+	if settingsVisible {
+		renderSettings()
+	}
+}
+
+// dockOrderedSlots 按用户自定义待办区位置（left / center / right）生成统一槽位映射，
+// 返回的 sepBreaks 是需要绘制细分隔线的槽位索引（最多 2 个），todoStart/todoEnd 是待办区范围。
+func dockOrderedSlots() (slots []slotHit, sepBreaks []int, todoStart, todoEnd int) {
+	nv := len(visible)
+	nt := todoQuickCount()
+	na := len(quickItems) - nt
+	slots = make([]slotHit, 0, nv+nt+na)
+	todoStart, todoEnd = -1, -1
+
+	appendStacks := func() {
+		for i := 0; i < nv; i++ {
+			slots = append(slots, slotHit{isQuick: false, index: i})
+		}
+	}
+	appendTodos := func() {
+		if nt > 0 {
+			todoStart = len(slots)
+			for i := 0; i < nt; i++ {
+				slots = append(slots, slotHit{isQuick: true, index: i})
+			}
+			todoEnd = len(slots)
+		}
+	}
+	appendApps := func() {
+		for i := nt; i < nt+na; i++ {
+			slots = append(slots, slotHit{isQuick: true, index: i})
+		}
+	}
+
+	var order [3]func()
+	switch todoPositionMode() {
+	case "left":
+		order = [3]func(){appendTodos, appendStacks, appendApps}
+	case "right":
+		order = [3]func(){appendStacks, appendApps, appendTodos}
+	default:
+		order = [3]func(){appendStacks, appendTodos, appendApps}
+	}
+
+	for _, fn := range order {
+		before := len(slots)
+		fn()
+		if before > 0 && len(slots) > before {
+			sepBreaks = append(sepBreaks, before)
+		}
+	}
+	return
+}
+
 func todoStyleMode() string {
 	if cfg == nil {
 		return "coin"
@@ -96,8 +216,53 @@ func isTodoEscalateOn(it *TodoItem) bool {
 	return todoGlobalEscalate()
 }
 
+func todoGrowthSpeedVal() int {
+	if cfg == nil || cfg.TodoGrowthSpeed == nil {
+		return 50
+	}
+	v := *cfg.TodoGrowthSpeed
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+// todoGrowthFactor 将 0%~100% 滑块无级映射为成长速度倍率：
+// 0% = 0.2×（极慢）, 50% = 1.0×（适中）, 100% = 3.0×（快速长高/变大）。
+func todoGrowthFactor() float64 {
+	v := float64(todoGrowthSpeedVal()) / 50.0
+	if v <= 1.0 {
+		return 0.2 + 0.8*v
+	}
+	return 1.0 + 2.0*(v-1.0)
+}
+
+func setTodoGrowthSpeed(v int) {
+	if cfg == nil {
+		return
+	}
+	if v < 0 {
+		v = 0
+	} else if v > 100 {
+		v = 100
+	}
+	if cfg.TodoGrowthSpeed != nil && *cfg.TodoGrowthSpeed == v {
+		return
+	}
+	cfg.TodoGrowthSpeed = &v
+	if panelHwnd != 0 {
+		renderPanel()
+	}
+	if settingsVisible {
+		renderSettings()
+	}
+}
+
 // todoEscalationFactor 计算「随时间渐高」倍率（严格设置临界上限，绝不无限增长造成卡顿）：
-// 开启时从 0.55× 起步，每未完成 1 分钟递增 0.08×（约 15 分钟达临界上限 1.80×）；关闭时固定 1.0×。
+// 开启时从 0.55× 起步，成长速度受「成长」滑块无级调节，上限 1.80×；关闭时固定 1.0×。
 func todoEscalationFactor(it *TodoItem, now time.Time) float64 {
 	if it == nil || !isTodoEscalateOn(it) {
 		return 1.0
@@ -106,14 +271,14 @@ func todoEscalationFactor(it *TodoItem, now time.Time) float64 {
 	if it.AddedAt <= 0 || elapsed <= 0 {
 		return 0.55
 	}
-	f := 0.55 + (elapsed/60.0)*0.08
+	f := 0.55 + (elapsed/60.0)*0.08*todoGrowthFactor()
 	if f > 1.80 {
 		f = 1.80
 	}
 	return f
 }
 
-// todoSizeFactor 计算金币随时间轻微变大的倍率（严格封顶 1.35× 临界上限，绝不挡屏卡顿）。
+// todoSizeFactor 计算金币随时间轻微变大的倍率（成长速度受「成长」滑块无级调节，封顶 1.35×）。
 func todoSizeFactor(it *TodoItem, now time.Time) float64 {
 	if it == nil || it.Done || !isTodoEscalateOn(it) {
 		return 1.0
@@ -122,7 +287,7 @@ func todoSizeFactor(it *TodoItem, now time.Time) float64 {
 	if it.AddedAt <= 0 || elapsed <= 0 {
 		return 1.0
 	}
-	s := 1.0 + (elapsed/60.0)*0.025
+	s := 1.0 + (elapsed/60.0)*0.025*todoGrowthFactor()
 	if s > 1.35 {
 		s = 1.35
 	}
@@ -130,12 +295,13 @@ func todoSizeFactor(it *TodoItem, now time.Time) float64 {
 }
 
 func todoCycleParams(prio int) (periodMs, hopMs float64) {
+	spd := animSpeedFactor()
 	if prio == 1 {
-		return 1550.0, 520.0
+		return 1550.0 / spd, 520.0 / spd
 	} else if prio == 2 {
-		return 1950.0, 520.0
+		return 1950.0 / spd, 520.0 / spd
 	}
-	return 2350.0, 520.0
+	return 2350.0 / spd, 520.0 / spd
 }
 
 // todoCoinGap 返回图标顶边与悬空问号方块底边之间的清晰间距。
@@ -153,13 +319,14 @@ func marioCollisionState(it *TodoItem, now time.Time) (iconLift, blockLift, coin
 	}
 	gap := todoCoinGap()
 	periodMs, _ := todoCycleParams(it.Priority)
+	spd := animSpeedFactor()
 	ms := float64(now.UnixMilli() % int64(periodMs))
 
-	const hitMs = 170.0
-	const fallMs = 350.0
-	const blockDur = 190.0
-	const coinStart = hitMs
-	const coinDur = 640.0
+	hitMs := 170.0 / spd
+	fallMs := 350.0 / spd
+	blockDur := 190.0 / spd
+	coinStart := hitMs
+	coinDur := 640.0 / spd
 
 	// 1. 图标先起跳撞击方块，再落回原位
 	switch {
@@ -442,17 +609,189 @@ func drawOutlinedText(cv *Canvas, text string, x0, y0, x1, y1 int32, font uintpt
 }
 
 // drawTodoBadge 根据该待办项自身的样式（每项可独立二选一）绘制提醒效果。
-// baseIY 是图标静止（未起跳）时的顶边 Y 坐标，确保问号方块悬停在固定高度，不跟着图标粘着走！
-func drawTodoBadge(cv *Canvas, path string, ix, baseIY, cs float64) {
+// baseIX / baseIY 是图标静止（未起跳）时的左上角坐标，横排向上、竖排向屏幕内侧（左/右）水平展开。
+func drawTodoBadge(cv *Canvas, path string, baseIX, baseIY, cs float64) {
 	it := getTodo(path)
 	if it == nil || it.Priority <= 0 {
 		return
 	}
-	if itemTodoStyle(it) == "vine" {
-		drawMarioVineTodo(cv, it, ix, baseIY, cs)
+	if !isHorizontal() {
+		dir := vertTodoDir()
+		if itemTodoStyle(it) == "vine" {
+			drawMarioVineTodoVert(cv, it, baseIX, baseIY, cs, dir)
+			return
+		}
+		drawMarioCoinTodoVert(cv, it, baseIX, baseIY, cs, dir)
 		return
 	}
-	drawMarioCoinTodo(cv, it, ix, baseIY, cs)
+	if itemTodoStyle(it) == "vine" {
+		drawMarioVineTodo(cv, it, baseIX, baseIY, cs)
+		return
+	}
+	drawMarioCoinTodo(cv, it, baseIX, baseIY, cs)
+}
+
+// vertTodoDir 实时根据当前 Dock 窗口中心相对所在屏幕工作区中心的位置决定水平展开方向：
+// 靠右半屏返回 -1（向左展开），靠左半屏返回 +1（向右展开）；直接拖动立即生效，无需收起再展开！
+func vertTodoDir() float64 {
+	if panelHwnd != 0 && !panelCollapsed {
+		ew, eh := panelExpandedSize()
+		cx := panelPosX + ew/2
+		cy := panelPosY + eh/2
+		wa := workAreaAt(cx, cy)
+		if cx < (wa.Left+wa.Right)/2 {
+			return 1.0
+		}
+		return -1.0
+	}
+	if panelEdgeSide == 1 {
+		return 1.0
+	}
+	return -1.0
+}
+
+// drawQuestionBlockVert 竖排模式下与图标等高的竖长明黄黑框「?」方块。
+func drawQuestionBlockVert(cv *Canvas, edgeX, cy, cs, dir float64, done bool) (outerX float64) {
+	blockW := math.Max(float64(sc(22)), cs*0.62)
+	blockH := cs
+	var bx0, bx1 float64
+	if dir < 0 {
+		bx1 = edgeX
+		bx0 = bx1 - blockW
+		outerX = bx0
+	} else {
+		bx0 = edgeX
+		bx1 = bx0 + blockW
+		outerX = bx1
+	}
+	by0 := cy - blockH*0.5
+	by1 := cy + blockH*0.5
+	r := float64(sc(3))
+	black := argb(255, 17, 17, 17)
+	border := math.Max(1.6, float64(sc(100))*0.018)
+
+	if done {
+		cv.fillRound(bx0, by0, bx1, by1, r, argb(255, 34, 197, 94))
+		cv.strokeRound(bx0+border*0.5, by0+border*0.5, bx1-border*0.5, by1-border*0.5, r, border, black)
+		drawOutlinedText(cv, "✓", int32(math.Round(bx0)), int32(math.Round(by0)), int32(math.Round(bx1)), int32(math.Round(by1)), fontLabel, colTextWhite, black, 1)
+		return
+	}
+
+	cv.fillRound(bx0, by0, bx1, by1, r, argb(255, 255, 225, 40))
+	cv.strokeRound(bx0+border*0.5, by0+border*0.5, bx1-border*0.5, by1-border*0.5, r, border, black)
+	riv := math.Max(1.1, float64(sc(100))*0.012)
+	for _, pt := range [][2]float64{
+		{bx0 + 4.8, by0 + 4.8}, {bx1 - 4.8, by0 + 4.8},
+		{bx0 + 4.8, by1 - 4.8}, {bx1 - 4.8, by1 - 4.8},
+	} {
+		cv.fillCircle(pt[0], pt[1], riv, black)
+	}
+	ix0, iy0, ix1, iy1 := int32(math.Round(bx0)), int32(math.Round(by0)), int32(math.Round(bx1)), int32(math.Round(by1))
+	drawOutlinedText(cv, "?", ix0, iy0, ix1, iy1, fontTitle, colTextWhite, black, 1)
+	return
+}
+
+// drawMarioCoinTodoVert 竖排模式分离式撞方块：方块悬于图标左/右侧（等高竖长），金币水平向外弹出翻面。
+func drawMarioCoinTodoVert(cv *Canvas, it *TodoItem, baseIX, baseIY, cs, dir float64) {
+	now := time.Now()
+	cy := baseIY + cs*0.5
+	gap := todoCoinGap()
+	_, blockLift, coinLift, coinFlipCos, coinVisible := marioCollisionState(it, now)
+	if panelDragging || quickReorderIdx >= 0 {
+		blockLift = 0
+		coinVisible = false
+	}
+
+	var edgeX float64
+	if dir < 0 {
+		edgeX = baseIX - gap - blockLift
+	} else {
+		edgeX = baseIX + cs + gap + blockLift
+	}
+	outerX := drawQuestionBlockVert(cv, edgeX, cy, cs, dir, it.Done)
+	if it.Done {
+		return
+	}
+
+	szScale := todoSizeFactor(it, now)
+	halfH := float64(sc(10)) * szScale
+	var coinCX float64
+	if coinVisible {
+		coinCX = outerX + dir*(halfH+float64(sc(2))+coinLift)
+		drawCoinDisc(cv, coinCX, cy, halfH, coinFlipCos, it.Priority, false)
+	} else {
+		coinCX = outerX + dir*(halfH+float64(sc(4)))
+		drawCoinDisc(cv, coinCX, cy, halfH, 1.0, it.Priority, false)
+	}
+}
+
+// drawMarioVineTodoVert 竖排模式攀天藤：从图标左/右侧水平向外生长摇曳并托起金币。
+func drawMarioVineTodoVert(cv *Canvas, it *TodoItem, baseIX, baseIY, cs, dir float64) {
+	now := time.Now()
+	cy := baseIY + cs*0.5
+	baseX := baseIX - float64(sc(1))
+	if dir > 0 {
+		baseX = baseIX + cs + float64(sc(1))
+	}
+
+	if it.Done {
+		drawCoinDisc(cv, baseX+dir*float64(sc(10)), cy, float64(sc(10)), 1.0, it.Priority, true)
+		return
+	}
+
+	esc := todoEscalationFactor(it, now)
+	s := float64(sc(100)) / 100.0
+	vineLen := todoMaxBouncePx(todoBounceHeightMode()) * 1.95 * s * esc
+	if vineLen > float64(sc(72)) {
+		vineLen = float64(sc(72))
+	}
+	if vineLen < float64(sc(28)) {
+		vineLen = float64(sc(28))
+	}
+	baseR := (1.50 + (esc-0.55)*0.64) * s
+	if baseR > 2.30*s {
+		baseR = 2.30 * s
+	}
+
+	stemEdge := argb(255, 15, 68, 35)
+	stemFill := argb(255, 22, 163, 74)
+	stemHi := argb(235, 134, 239, 172)
+	swayPhase := float64(now.UnixMilli()) * 0.0034 * animSpeedFactor()
+	steps := int(vineLen * 1.5)
+	if steps < 28 {
+		steps = 28
+	}
+
+	var topX, topY float64
+	for pass := 0; pass < 3; pass++ {
+		for i := 0; i <= steps; i++ {
+			t := float64(i) / float64(steps)
+			x := baseX + dir*t*vineLen
+			y := cy + math.Sin(t*math.Pi*2.0+swayPhase)*(5.0*s*t)
+			r := baseR * (1.0 - 0.34*t)
+			if r < 1.0*s {
+				r = 1.0 * s
+			}
+			switch pass {
+			case 0:
+				cv.fillCircle(x, y, r+0.8*s, stemEdge)
+			case 1:
+				cv.fillCircle(x, y, r, stemFill)
+			case 2:
+				cv.fillCircle(x, y-r*0.26, r*0.30, stemHi)
+			}
+			if pass == 1 && i == steps {
+				topX, topY = x, y
+			}
+		}
+	}
+
+	szScale := todoSizeFactor(it, now)
+	halfH := float64(sc(10)) * szScale
+	cupH := 6.6 * s
+	cv.fillRound(topX-2.8*s, topY-cupH, topX+2.0*s, topY+cupH, 2.2*s, stemEdge)
+	cv.fillRound(topX-2.0*s, topY-cupH+0.9, topX+1.2*s, topY+cupH-0.9, 1.6*s, argb(255, 34, 197, 94))
+	drawCoinDisc(cv, topX+dir*(halfH*0.95+1.0*s), topY, halfH, 1.0, it.Priority, false)
 }
 
 // drawQuestionBlock 复刻参考图正面风格：干净纯明黄方形块 + 粗实纯黑描边 + 四角小黑点 + 粗黑边纯白「?」。
@@ -654,7 +993,7 @@ func drawMarioVineTodo(cv *Canvas, it *TodoItem, ix, baseIY, cs float64) {
 	leafFill := argb(255, 34, 197, 94)
 	leafHi := argb(225, 187, 247, 208)
 
-	swayPhase := float64(now.UnixMilli()) * 0.0034
+	swayPhase := float64(now.UnixMilli()) * 0.0034 * animSpeedFactor()
 	steps := int(vineLen * 1.6)
 	if steps < 32 {
 		steps = 32

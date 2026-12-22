@@ -26,7 +26,8 @@ var (
 	settingsZones    []hitZone
 	opacitySliderR   RECT
 	blurSliderR      RECT
-	activeSlider     string // "" / "opacity" / "blur"
+	growthSliderR    RECT
+	activeSlider     string // "" / "opacity" / "blur" / "growth"
 	lastSliderTick   time.Time
 )
 
@@ -68,7 +69,7 @@ func settingsSize() (int32, int32) {
 	if firstRunPending {
 		extra = sc(44)
 	}
-	h := sc(50) + extra + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(496) + sc(54)
+	h := sc(50) + extra + sc(92) + sc(22) + int32(rows)*sc(44) + sc(6) + sc(650) + sc(54)
 	return w, h
 }
 
@@ -130,6 +131,8 @@ func updateSliderValue(kind string, x int32, force bool) {
 	r := opacitySliderR
 	if kind == "blur" {
 		r = blurSliderR
+	} else if kind == "growth" {
+		r = growthSliderR
 	}
 	w := r.Right - r.Left
 	if w <= 0 {
@@ -143,6 +146,8 @@ func updateSliderValue(kind string, x int32, force bool) {
 	}
 	if kind == "blur" {
 		setGlassBlur(v)
+	} else if kind == "growth" {
+		setTodoGrowthSpeed(v)
 	} else {
 		setGlassOpacity(v)
 	}
@@ -200,6 +205,12 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 			activeSlider = "blur"
 			pSetCapture.Call(hwnd)
 			updateSliderValue("blur", x, true)
+			return 0
+		}
+		if hit == "slider:growth" {
+			activeSlider = "growth"
+			pSetCapture.Call(hwnd)
+			updateSliderValue("growth", x, true)
 			return 0
 		}
 		if y < sc(48) && hit == "" {
@@ -316,6 +327,10 @@ func handleSettingsClick(id string) {
 		setTaskbarMode(strings.TrimPrefix(id, "taskbar:"))
 	case strings.HasPrefix(id, "todos:"):
 		setTodoStyle(strings.TrimPrefix(id, "todos:"))
+	case strings.HasPrefix(id, "todop:"):
+		setTodoPosition(strings.TrimPrefix(id, "todop:"))
+	case strings.HasPrefix(id, "anim:"):
+		setAnimSpeed(strings.TrimPrefix(id, "anim:"))
 	case strings.HasPrefix(id, "todoh:"):
 		setTodoBounceHeight(strings.TrimPrefix(id, "todoh:"))
 		updatePanel()
@@ -485,19 +500,20 @@ func renderSettings() {
 	rows := int32((len(items) + 1) / 2)
 	y += rows*(rowH+rowGap) + sc(6)
 
-	// ---------- 4. 排布、毛玻璃双滑块与交互 ----------
-	cv.drawText("排布、毛玻璃质感与交互", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	// ---------- 4. 外观与排布（Dock 样式与毛玻璃） ----------
+	cv.drawText("外观与排布（Dock 样式与毛玻璃）", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
 	y += sc(22)
 
 	segX := pad + sc(48)
 	segGap := sc(8)
+	layW := (w - pad - segX - segGap) / 2
+	segW := (w - pad - segX - segGap*2) / 3
 
 	// 排布
 	cv.drawText("排布", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-	layW := (w - pad - segX - segGap) / 2
 	drawPill(cv, addZone, "layout:vertical", segX, y, layW, sc(28), "竖排（侧边栏）", !isHorizontal())
 	drawPill(cv, addZone, "layout:horizontal", segX+layW+segGap, y, layW, sc(28), "横排（Dock 样式）", isHorizontal())
-	y += sc(36)
+	y += sc(34)
 
 	// 外观
 	cv.drawText("外观", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
@@ -506,12 +522,19 @@ func renderSettings() {
 		{"theme:clear", "纯透明无框"},
 		{"theme:frosted", "深色磨砂"},
 	}
-	segW := (w - pad - segX - segGap*2) / 3
 	for i, th := range themes {
 		x0 := segX + int32(i)*(segW+segGap)
 		drawPill(cv, addZone, th.id, x0, y, segW, sc(28), th.label, "theme:"+cfg.Theme == th.id)
 	}
-	y += sc(36)
+	y += sc(32)
+
+	// 滑块 1：毛玻璃模糊度 (0% ~ 100%)
+	blurSliderR = drawSliderRow(cv, addZone, "slider:blur", "模糊", pad, segX, w-pad, y, cfg.GlassBlur, activeSlider == "blur")
+	y += sc(30)
+
+	// 滑块 2：玻璃浓度/透明度 (0% ~ 100%)
+	opacitySliderR = drawSliderRow(cv, addZone, "slider:opacity", "浓度", pad, segX, w-pad, y, cfg.GlassOpacity, activeSlider == "opacity")
+	y += sc(32)
 
 	// 名称显示方式
 	cv.drawText("名称", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
@@ -525,13 +548,7 @@ func renderSettings() {
 		x0 := segX + int32(i)*(segW+segGap)
 		drawPill(cv, addZone, lb.id, x0, y, segW, sc(28), lb.label, "label:"+curLM == lb.id)
 	}
-	y += sc(36)
-
-	// 文件/文件夹打开方式
-	cv.drawText("打开", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-	drawPill(cv, addZone, "click:single", segX, y, layW, sc(28), "单击直接打开", !isDoubleClickOpen())
-	drawPill(cv, addZone, "click:double", segX+layW+segGap, y, layW, sc(28), "双击打开（单击选中）", isDoubleClickOpen())
-	y += sc(36)
+	y += sc(34)
 
 	// 原生任务栏配套（自定义开关：系统默认 / 透明 / 磨砂 / 沉浸隐藏）
 	cv.drawText("任务栏", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
@@ -547,10 +564,15 @@ func renderSettings() {
 		x0 := segX + int32(i)*(tbW+segGap)
 		drawPill(cv, addZone, tm.id, x0, y, tbW, sc(28), tm.label, "taskbar:"+curTB == tm.id)
 	}
-	y += sc(36)
+	y += sc(38)
 
-	// 新建待办默认提醒风格（二选一：撞方块蹦金币 / 攀天藤；每个待办也可在右键菜单里单独切换）
-	cv.drawText("提醒", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	// ---------- 5. 待办提醒（撞方块 / 攀天藤） ----------
+	cv.fillRect(pad, y-sc(4), w-pad, y-sc(3), colGlassHair)
+	cv.drawText("待办提醒（右键 Dock 图标设待办，每项可独立选样式）", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	y += sc(22)
+
+	// 新建待办默认提醒样式（二选一：撞方块蹦金币 / 攀天藤）
+	cv.drawText("样式", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
 	todoStyles := []struct{ id, label string }{
 		{"todos:coin", "撞方块蹦金币"},
 		{"todos:vine", "攀天藤"},
@@ -561,10 +583,24 @@ func renderSettings() {
 		x0 := segX + int32(i)*(tsW+segGap)
 		drawPill(cv, addZone, ts.id, x0, y, tsW, sc(28), ts.label, "todos:"+curTS == ts.id)
 	}
-	y += sc(36)
+	y += sc(34)
+
+	// 待办区自定义位置（左侧 / 中间 / 右侧）
+	cv.drawText("位置", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	todoPos := []struct{ id, label string }{
+		{"todop:left", "最左侧"},
+		{"todop:center", "中间"},
+		{"todop:right", "最右侧"},
+	}
+	curTP := todoPositionMode()
+	for i, tp := range todoPos {
+		x0 := segX + int32(i)*(segW+segGap)
+		drawPill(cv, addZone, tp.id, x0, y, segW, sc(28), tp.label, "todop:"+curTP == tp.id)
+	}
+	y += sc(34)
 
 	// 待办弹跳高度（三档：低 / 中 / 高 + 自动调高开关，含临界上限）
-	cv.drawText("待办", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText("高度", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
 	todoHs := []struct{ id, label string }{
 		{"todoh:low", "低"},
 		{"todoh:medium", "中"},
@@ -578,14 +614,35 @@ func renderSettings() {
 		drawPill(cv, addZone, th.id, x0, y, thW, sc(28), th.label, "todoh:"+curTH == th.id)
 	}
 	drawPill(cv, addZone, "toggle:todoesc", w-pad-escW, y, escW, sc(28), "自动调高", todoGlobalEscalate())
-	y += sc(36)
-
-	// 滑块 1：毛玻璃模糊度 (0% ~ 100%)
-	blurSliderR = drawSliderRow(cv, addZone, "slider:blur", "模糊", pad, segX, w-pad, y, cfg.GlassBlur, activeSlider == "blur")
 	y += sc(34)
 
-	// 滑块 2：玻璃浓度/透明度 (0% ~ 100%)
-	opacitySliderR = drawSliderRow(cv, addZone, "slider:opacity", "浓度", pad, segX, w-pad, y, cfg.GlassOpacity, activeSlider == "opacity")
+	// 动画速度（影响 Dock 放大与待办撞方块/攀天藤节奏）
+	cv.drawText("动画", pad, y, pad+sc(46), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	animModes := []struct{ id, label string }{
+		{"anim:slow", "慢"},
+		{"anim:normal", "中"},
+		{"anim:fast", "快"},
+	}
+	curAS := animSpeedMode()
+	for i, am := range animModes {
+		x0 := segX + int32(i)*(segW+segGap)
+		drawPill(cv, addZone, am.id, x0, y, segW, sc(28), am.label, "anim:"+curAS == am.id)
+	}
+	y += sc(32)
+
+	// 滑块 0：待办变大/变长无级成长速度 (0% ~ 100%)
+	growthSliderR = drawSliderRow(cv, addZone, "slider:growth", "成长", pad, segX, w-pad, y, todoGrowthSpeedVal(), activeSlider == "growth")
+	y += sc(38)
+
+	// ---------- 6. 交互与收纳（打开方式 / 延迟 / 快捷入口） ----------
+	cv.fillRect(pad, y-sc(4), w-pad, y-sc(3), colGlassHair)
+	cv.drawText("交互与收纳（打开方式、延迟与快捷功能）", pad, y, w-pad, y+sc(18), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	y += sc(22)
+
+	// 文件/文件夹打开方式
+	cv.drawText("打开", pad, y, pad+sc(44), y+sc(28), fontName, colTextSub, 140, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	drawPill(cv, addZone, "click:single", segX, y, layW, sc(28), "单击直接打开", !isDoubleClickOpen())
+	drawPill(cv, addZone, "click:double", segX+layW+segGap, y, layW, sc(28), "双击打开（单击选中）", isDoubleClickOpen())
 	y += sc(34)
 
 	// 延迟
