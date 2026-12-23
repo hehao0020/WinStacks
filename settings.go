@@ -272,10 +272,16 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case WM_LBUTTONUP:
 		if activeSlider != "" {
+			kind := activeSlider
 			x, _ := lparamXY(lp)
-			updateSliderValue(activeSlider, x, true)
+			updateSliderValue(kind, x, true)
 			activeSlider = ""
 			pReleaseCapture.Call()
+			if kind == "growth" {
+				// 松开「成长」滑块后重新从起始点播放生长效果，方便直观感受当前速度
+				resetActiveTodoGrowth()
+				syncTodoTimer()
+			}
 			saveConfig()
 			return 0
 		}

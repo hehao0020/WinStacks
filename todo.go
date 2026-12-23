@@ -341,8 +341,19 @@ func setTodoGrowSeconds(sec int) {
 	}
 }
 
-// todoEscalationFactor 计算「随时间渐高」倍率（严格设置临界上限，绝不无限增长造成卡顿）：
-// 开启快速演示（10秒/30秒）时，前 25% 时间直接冲满到 1.80×，随后进入全屏「回」字螺旋攀爬！
+func resetActiveTodoGrowth() {
+	if cfg == nil || cfg.Todos == nil {
+		return
+	}
+	nowUnix := time.Now().Unix()
+	for _, it := range cfg.Todos {
+		if it != nil && it.Priority > 0 && !it.Done {
+			it.AddedAt = nowUnix
+		}
+	}
+}
+
+// todoEscalationFactor 计算「随时间渐高」倍率（毫秒级平滑连续生长，严格设置临界上限 1.80×）：
 func todoEscalationFactor(it *TodoItem, now time.Time) float64 {
 	if it == nil || !isTodoEscalateOn(it) {
 		return 1.0
@@ -362,7 +373,7 @@ func todoEscalationFactor(it *TodoItem, now time.Time) float64 {
 		}
 		return 0.55 + p*(1.80-0.55)
 	}
-	elapsed := float64(now.Unix() - it.AddedAt)
+	elapsed := float64(now.UnixMilli()-it.AddedAt*1000) / 1000.0
 	if it.AddedAt <= 0 || elapsed <= 0 {
 		return 0.55
 	}
@@ -373,12 +384,12 @@ func todoEscalationFactor(it *TodoItem, now time.Time) float64 {
 	return f
 }
 
-// todoSizeFactor 计算金币随时间轻微变大的倍率（成长速度受「成长」滑块无级调节，封顶 1.35×）。
+// todoSizeFactor 计算金币随时间轻微变大的倍率（毫秒级平滑连续生长，封顶 1.35×）。
 func todoSizeFactor(it *TodoItem, now time.Time) float64 {
 	if it == nil || it.Done || !isTodoEscalateOn(it) {
 		return 1.0
 	}
-	elapsed := float64(now.Unix() - it.AddedAt)
+	elapsed := float64(now.UnixMilli()-it.AddedAt*1000) / 1000.0
 	if it.AddedAt <= 0 || elapsed <= 0 {
 		return 1.0
 	}
