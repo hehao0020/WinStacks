@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	appVersion      = "v1.6.0"
-	WM_APP_CHANGED  = WM_APP + 1
-	WM_TRAY         = WM_APP + 2
-	WM_APP_SETTINGS = WM_APP + 3
-	WM_APP_THUMB    = WM_APP + 4
+	appVersion        = "v1.6.0"
+	WM_APP_CHANGED    = WM_APP + 1
+	WM_TRAY           = WM_APP + 2
+	WM_APP_SETTINGS   = WM_APP + 3
+	WM_APP_THUMB      = WM_APP + 4
+	WM_POWERBROADCAST = 0x0218
 
 	timerOrganize  = 1
 	timerRetry     = 2
@@ -41,6 +42,7 @@ var (
 	firstRunPending         bool // 首次使用等待用户在设置页确认再整理，避免无预警搬走桌面文件
 	activeHotkeyLabel       = "Alt + `"
 	activeSearchHotkeyLabel = "Alt + Space"
+	systemSleeping          bool // 电脑进入睡眠/合盖待机时置 true，暂停全部动画定时器
 )
 
 func main() {
@@ -337,6 +339,26 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 			trayMenu()
 		}
 		return 0
+	case WM_POWERBROADCAST:
+		// 笔记本进入待机/睡眠时立即停止全部高频定时器，彻底放行系统深睡省电
+		const (
+			PBT_APMSUSPEND         = 0x0004
+			PBT_APMRESUMESUSPEND   = 0x0007
+			PBT_APMRESUMEAUTOMATIC = 0x0012
+		)
+		switch wp {
+		case PBT_APMSUSPEND:
+			systemSleeping = true
+			stopPanelAnim()
+			stopAutoHideWatch()
+			hideVineBorder()
+			pKillTimer.Call(hwnd, timerTaskbar)
+		case PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC:
+			systemSleeping = false
+			syncTodoTimer()
+			applyTaskbarMode(false)
+		}
+		return 1
 	case WM_SETTINGCHANGE, WM_DISPLAYCHANGE:
 		if d, ok := safeCall(pGetDpiForSystem); ok && d > 0 && int(d) != dpi {
 			dpi = int(d)

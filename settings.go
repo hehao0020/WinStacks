@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unsafe"
@@ -16,19 +17,22 @@ type hitZone struct {
 }
 
 var (
-	settingsHwnd     uintptr
-	settingsCls      *uint16
-	settingsSurf     GlassSurface
-	settingsBackdrop *BackdropSample // 打开前抓一帧 1/4 降采样背景，关窗即释放
-	settingsVisible  bool
-	settingsHover    string
-	settingsTracking bool
-	settingsZones    []hitZone
-	opacitySliderR   RECT
-	blurSliderR      RECT
-	growthSliderR    RECT
-	activeSlider     string // "" / "opacity" / "blur" / "growth"
-	lastSliderTick   time.Time
+	settingsHwnd      uintptr
+	settingsCls       *uint16
+	settingsSurf      GlassSurface
+	settingsBackdrop  *BackdropSample // 打开前抓一帧 1/4 降采样背景，关窗即释放
+	settingsVisible   bool
+	settingsHover     string
+	settingsTracking  bool
+	settingsZones     []hitZone
+	opacitySliderR    RECT
+	blurSliderR       RECT
+	growthSliderR     RECT
+	activeSlider      string // "" / "opacity" / "blur" / "growth"
+	lastSliderTick    time.Time
+	settingsScroll    int32 // 中间设置区域的垂直滚动偏移（自适应 13/14/15.6 寸小屏笔记本）
+	settingsMaxScroll int32
+	settingsWorkArea  RECT // 当前打开设置窗所在显示器的真实工作区
 )
 
 var (
@@ -60,11 +64,10 @@ func applySettingsTheme() {
 	}
 }
 
-func settingsSize() (int32, int32) {
+func settingsContentSize() (int32, int32) {
 	w := sc(512)
 	nTypes := len(cfg.Categories) + 1
 	rows := (nTypes + 1) / 2
-	// 顶栏(50) + [首次欢迎提示条(44)] + 应用文件夹(92) + 文件类型(22+rows*44+6) + 排布外观名称打开任务栏双滑块延迟开关(424) + 底栏(54)
 	extra := int32(0)
 	if firstRunPending {
 		extra = sc(44)
@@ -73,20 +76,55 @@ func settingsSize() (int32, int32) {
 	return w, h
 }
 
+func settingsSize() (int32, int32) {
+	w, h := settingsContentSize()
+	wa := settingsWorkArea
+	if wa.Right <= wa.Left || wa.Bottom <= wa.Top {
+		wa = workAreaAt(cursorPos().X, cursorPos().Y)
+	}
+	maxW := wa.Right - wa.Left - sc(24)
+	maxH := wa.Bottom - wa.Top - sc(24)
+	if maxW > sc(360) && w > maxW {
+		w = maxW
+	}
+	if maxH > sc(280) && h > maxH {
+		h = maxH
+	}
+	return w, h
+}
+
+func clampSettingsScroll() {
+	if settingsScroll < 0 {
+		settingsScroll = 0
+	}
+	if settingsScroll > settingsMaxScroll {
+		settingsScroll = settingsMaxScroll
+	}
+}
+
 func showSettings() {
 	hidePopup()
 	if settingsHwnd == 0 {
 		createSettings()
 	}
+	// 根据鼠标当前所在的显示器自适应工作区（完美兼容 15.6 寸笔记本与双屏外接 27 寸显示器）
+	cur := cursorPos()
+	settingsWorkArea = workAreaAt(cur.X, cur.Y)
 	w, h := settingsSize()
-	var wa RECT
-	pSystemParametersInfoW.Call(SPI_GETWORKAREA, 0, uintptr(unsafe.Pointer(&wa)), 0)
+	wa := settingsWorkArea
 	x := wa.Left + (wa.Right-wa.Left-w)/2
 	y := wa.Top + (wa.Bottom-wa.Top-h)/2
+	if x < wa.Left+sc(8) {
+		x = wa.Left + sc(8)
+	}
+	if y < wa.Top+sc(8) {
+		y = wa.Top + sc(8)
+	}
 
 	if settingsVisible {
 		pShowWindow.Call(settingsHwnd, SW_HIDE)
 	}
+	settingsScroll = 0
 	// 显示前抓取背后画面，自动模糊并针对纯白窗口增强文字护眼对比度
 	settingsBackdrop = captureBackdrop(x, y, w, h)
 	pSetWindowPos.Call(settingsHwnd, HWND_TOPMOST, uintptr(x), uintptr(y), uintptr(w), uintptr(h), SWP_NOACTIVATE)
@@ -166,6 +204,19 @@ func settingsProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case WM_KEYDOWN:
 		if wp == VK_ESCAPE {
 			handleSettingsClick("close")
+		}
+		return 0
+	case WM_MOUSEWHEEL:
+		if settingsMaxScroll > 0 {
+			delta := int16(wp >> 16)
+			step := sc(48)
+			if delta > 0 {
+				settingsScroll -= step
+			} else if delta < 0 {
+				settingsScroll += step
+			}
+			clampSettingsScroll()
+			renderSettings()
 		}
 		return 0
 	case WM_MOUSEMOVE:
@@ -393,6 +444,14 @@ func renderSettings() {
 		return
 	}
 	w, h := settingsSize()
+	_, contentH := settingsContentSize()
+	headerH := sc(48)
+	footerH := sc(52)
+	bodyViewH := h - headerH - footerH
+	bodyContentH := contentH - headerH - footerH
+	settingsMaxScroll = max(int32(0), bodyContentH-bodyViewH)
+	clampSettingsScroll()
+
 	isDark := cfg.Theme == "frosted"
 	// 设置窗保底柔和浓度与用户自调模糊度，在任何亮白/杂乱窗口上方字迹都清清楚楚
 	effBlur := cfg.GlassBlur
@@ -404,39 +463,28 @@ func renderSettings() {
 		return
 	}
 
-	zones := make([]hitZone, 0, 34)
+	zones := make([]hitZone, 0, 40)
+	addFixedZone := func(id string, l, t, r, b int32) {
+		zones = append(zones, hitZone{id: id, rect: RECT{l, t, r, b}})
+	}
+	// 中间可滚动区域点击热区自动裁剪到 [headerH, h-footerH]，防止隐蔽区误点
 	addZone := func(id string, l, t, r, b int32) {
+		if b <= headerH || t >= h-footerH {
+			return
+		}
+		if t < headerH {
+			t = headerH
+		}
+		if b > h-footerH {
+			b = h - footerH
+		}
 		zones = append(zones, hitZone{id: id, rect: RECT{l, t, r, b}})
 	}
 
 	pad := sc(20)
-
-	// ---------- 1. 顶部标题栏 ----------
-	cv.drawText("收纳设置", pad, sc(10), pad+sc(100), sc(36), fontTitle, colTextWhite, 165, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-	cv.drawText("定制规则、毛玻璃与交互", pad+sc(84), sc(12), w-sc(168), sc(36), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
-
-	closeR := RECT{w - sc(42), sc(10), w - sc(14), sc(38)}
-	addZone("close", closeR.Left, closeR.Top, closeR.Right, closeR.Bottom)
-	if settingsHover == "close" {
-		cv.fillRound(float64(closeR.Left), float64(closeR.Top), float64(closeR.Right), float64(closeR.Bottom), float64(sc(8)), colGlassHover)
-	}
-	cv.drawText("×", closeR.Left, closeR.Top-sc(1), closeR.Right, closeR.Bottom, fontTitle, colTextWhite, 130, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
-
-	updLabel := appVersion + " · 检查更新"
-	updW := textWidth(updLabel, fontSmall) + sc(16)
-	updR := RECT{closeR.Left - updW - sc(8), sc(12), closeR.Left - sc(8), sc(36)}
-	addZone("btn:update", updR.Left, updR.Top, updR.Right, updR.Bottom)
-	uBg := argb(28, 255, 255, 255)
-	if settingsHover == "btn:update" {
-		uBg = colGlassHover
-	}
-	cv.fillRound(float64(updR.Left), float64(updR.Top), float64(updR.Right), float64(updR.Bottom), float64(sc(8)), uBg)
-	cv.strokeRound(float64(updR.Left)+0.5, float64(updR.Top)+0.5, float64(updR.Right)-0.5, float64(updR.Bottom)-0.5, float64(sc(8)), 1.0, colGlassHair)
-	cv.drawText(updLabel, updR.Left, updR.Top, updR.Right, updR.Bottom, fontSmall, colTextSub, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
-
-	cv.fillRect(pad, sc(47), w-pad, sc(48), colGlassHair)
-
-	y := sc(55)
+	// 先裁剪中间可滚动内容区，确保顶栏「×」关闭按钮与底栏「应用并整理」永远固定可见！
+	cv.setClip(0, headerH, w, h-footerH)
+	y := sc(55) - settingsScroll
 	if firstRunPending {
 		// 首次使用防惊吓安全提示条：明确说明不会乱动文件、文件去向与一键撤销能力
 		bx0, by0, bx1, by1 := pad, y, w-pad, y+sc(36)
@@ -669,22 +717,58 @@ func renderSettings() {
 	mapSub := fmt.Sprintf("已映射 %d 个目录（点此新增）", len(cfg.MappedDirs))
 	drawToggleCard(cv, addZone, "btn:mapdir", pad+cardW+gap, y, cardW, sc(50), "映射硬盘文件夹…", mapSub, len(cfg.MappedDirs) > 0)
 
-	// ---------- 5. 底部操作栏 ----------
-	footY := h - sc(52)
+	// 若内容超出当前屏幕高度，右侧绘制精致细圆角滚动条
+	cv.resetClip()
+	if settingsMaxScroll > 0 {
+		trackTop := float64(headerH + sc(6))
+		trackBot := float64(h - footerH - sc(6))
+		trackH := trackBot - trackTop
+		thumbH := math.Max(float64(sc(28)), trackH*float64(bodyViewH)/float64(bodyContentH))
+		thumbY := trackTop + (trackH-thumbH)*float64(settingsScroll)/float64(settingsMaxScroll)
+		tx := float64(w - sc(8))
+		cv.fillRound(tx, thumbY, tx+float64(sc(4)), thumbY+thumbH, float64(sc(2)), argb(125, 255, 255, 255))
+	}
+
+	// ---------- 固定顶部标题栏（永远可见、任何小屏笔记本都能点到 × 关闭） ----------
+	cv.drawText("收纳设置", pad, sc(10), pad+sc(100), sc(36), fontTitle, colTextWhite, 165, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+	cv.drawText("定制规则、毛玻璃与交互", pad+sc(84), sc(12), w-sc(168), sc(36), fontSmall, colTextSub, 145, DT_LEFT|DT_VCENTER|DT_SINGLELINE)
+
+	closeR := RECT{w - sc(42), sc(10), w - sc(14), sc(38)}
+	addFixedZone("close", closeR.Left, closeR.Top, closeR.Right, closeR.Bottom)
+	if settingsHover == "close" {
+		cv.fillRound(float64(closeR.Left), float64(closeR.Top), float64(closeR.Right), float64(closeR.Bottom), float64(sc(8)), colGlassHover)
+	}
+	cv.drawText("×", closeR.Left, closeR.Top-sc(1), closeR.Right, closeR.Bottom, fontTitle, colTextWhite, 130, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+
+	updLabel := appVersion + " · 检查更新"
+	updW := textWidth(updLabel, fontSmall) + sc(16)
+	updR := RECT{closeR.Left - updW - sc(8), sc(12), closeR.Left - sc(8), sc(36)}
+	addFixedZone("btn:update", updR.Left, updR.Top, updR.Right, updR.Bottom)
+	uBg := argb(28, 255, 255, 255)
+	if settingsHover == "btn:update" {
+		uBg = colGlassHover
+	}
+	cv.fillRound(float64(updR.Left), float64(updR.Top), float64(updR.Right), float64(updR.Bottom), float64(sc(8)), uBg)
+	cv.strokeRound(float64(updR.Left)+0.5, float64(updR.Top)+0.5, float64(updR.Right)-0.5, float64(updR.Bottom)-0.5, float64(sc(8)), 1.0, colGlassHair)
+	cv.drawText(updLabel, updR.Left, updR.Top, updR.Right, updR.Bottom, fontSmall, colTextSub, 120, DT_CENTER|DT_VCENTER|DT_SINGLELINE)
+	cv.fillRect(pad, sc(47), w-pad, sc(48), colGlassHair)
+
+	// ---------- 固定底部操作栏 ----------
+	footY := h - footerH
 	cv.fillRect(pad, footY, w-pad, footY+1, colGlassHair)
 
 	btnY := footY + sc(9)
 	btnH := sc(34)
-	drawGhostBtn(cv, addZone, "btn:json", pad, btnY, sc(112), btnH, "高级规则(JSON)")
+	drawGhostBtn(cv, addFixedZone, "btn:json", pad, btnY, sc(112), btnH, "高级规则(JSON)")
 	releaseLabel := "放回未启用项"
 	if hasDisabledItems() {
 		releaseLabel = "放回未启用项 •"
 	}
-	drawGhostBtn(cv, addZone, "btn:release", pad+sc(120), btnY, sc(112), btnH, releaseLabel)
+	drawGhostBtn(cv, addFixedZone, "btn:release", pad+sc(120), btnY, sc(112), btnH, releaseLabel)
 
 	applyW := sc(124)
 	applyX := w - pad - applyW
-	addZone("btn:apply", applyX, btnY, applyX+applyW, btnY+btnH)
+	addFixedZone("btn:apply", applyX, btnY, applyX+applyW, btnY+btnH)
 	bg := colBlueOn
 	if settingsHover == "btn:apply" {
 		bg = colBlueOnHover

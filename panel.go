@@ -713,11 +713,14 @@ func stepPanelAnim() bool {
 			moving = true
 		}
 	}
-	// 有未完成的待办文件时保持弹跳提醒动画（全部完成或无待办时自动停机，0% CPU）
-	if !panelDragging && !panelCollapsed && quickReorderIdx < 0 && hasActiveTodoBounce() {
-		moving = true
-		if hasTodoStyleActive("vine") {
-			syncVineBorder()
+	// 有未完成的待办文件时保持弹跳提醒动画；但若电脑进入睡眠或无鼠键操作超过 90 秒，
+	// 自动暂停 60fps 定时器（0% CPU），彻底杜绝阻止笔记本熄屏或待机！
+	if !systemSleeping && !panelDragging && !panelCollapsed && quickReorderIdx < 0 && hasActiveTodoBounce() {
+		if panelMouseIn || systemIdleMs() < 90_000 {
+			moving = true
+			if hasTodoStyleActive("vine") {
+				syncVineBorder()
+			}
 		}
 	} else if vineBorderActive {
 		hideVineBorder()

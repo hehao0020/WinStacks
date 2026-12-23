@@ -625,6 +625,27 @@ func ensureShellOpenWorker() {
 	})
 }
 
+type lastInputInfo struct {
+	CbSize uint32
+	DwTime uint32
+}
+
+var (
+	pGetLastInputInfo = modUser32.NewProc("GetLastInputInfo")
+	pGetTickCount     = modKernel32.NewProc("GetTickCount")
+)
+
+// systemIdleMs 返回距离上次鼠标/键盘操作的毫秒数（用于在闲置时暂停待办动画，绝不阻止笔记本待机息屏）。
+func systemIdleMs() uint32 {
+	var lii lastInputInfo
+	lii.CbSize = uint32(unsafe.Sizeof(lii))
+	if r, _, _ := pGetLastInputInfo.Call(uintptr(unsafe.Pointer(&lii))); r == 0 {
+		return 0
+	}
+	now, _, _ := pGetTickCount.Call()
+	return uint32(now) - lii.DwTime
+}
+
 func shellOpen(file, params string) {
 	if file == "" {
 		return
